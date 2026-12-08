@@ -165,8 +165,13 @@ function drawScope() {
   const width = Math.max(160, bounds.width)
   const height = Math.max(160, bounds.height)
   const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1))
-  canvas.width = Math.round(width * dpr)
-  canvas.height = Math.round(height * dpr)
+  // Do not recreate the potentially multi-megabyte backing buffer on every preview.
+  const pixelWidth = Math.round(width * dpr)
+  const pixelHeight = Math.round(height * dpr)
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth
+    canvas.height = pixelHeight
+  }
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
