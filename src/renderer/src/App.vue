@@ -26,7 +26,21 @@ const splitter = reactive<ExportConfig>({
 })
 
 const page = ref<'capture' | 'splitter'>('capture')
-const scopeMode = ref<'overlay' | 'stack'>('overlay')
+const scopeMode = ref<'overlay' | 'stack' | 'xy'>('overlay')
+const xyX = ref(0)
+const xyY = ref(1)
+// Non-reactive, fixed-size XY point ring: bounded CPU and memory regardless of recording length.
+const XY_MAX_POINTS = 4096
+const XY_MAX_BATCH = 512
+const xyRing = new Float32Array(XY_MAX_POINTS * 2)
+let xyHead = 0
+let xyCount = 0
+const xyDisplayCount = ref(0)
+function clearXY() {
+  xyHead = 0
+  xyCount = 0
+  xyDisplayCount.value = 0
+}
 const showLog = ref(false)
 const bridgeReady = ref(false)
 const nativeAvailable = ref(false)
@@ -60,6 +74,62 @@ let resizeObserver: ResizeObserver | undefined
 let framePending = false
 const scopeCanvas = ref<HTMLCanvasElement | null>(null)
 const scopeViewport = ref<HTMLDivElement | null>(null)
+function acceptAlignedSamples(samples: number[][] | undefined) {
+  if (scopeMode.value !== 'xy' || !Array.isArray(samples) || samples.length > XY_MAX_BATCH) return
+  const xIndex = previewChannels.indexOf(xyX.value)
+  const yIndex = previewChannels.indexOf(xyY.value)
+  if (xIndex < 0 || yIndex < 0 || xIndex === yIndex) return
+  for (const sample of samples) {
+    if (!Array.isArray(sample) || sample.length !== previewChannels.length) continue
+    const x = sample[xIndex], y = sample[yIndex]
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    const position = xyHead * 2
+    xyRing[position] = x
+    xyRing[position + 1] = y
+    xyHead = (xyHead + 1) % XY_MAX_POINTS
+    xyCount = Math.min(xyCount + 1, XY_MAX_POINTS)
+  }
+  xyDisplayCount.value = xyCount
+}
+function drawXY(ctx: CanvasRenderingContext2D, left: number, right: number, top: number, bottom: number) {
+  const cx = (left + right) / 2, cy = (top + bottom) / 2
+  const width = right - left, height = bottom - top
+  ctx.fillStyle = '#91a9bb'
+  ctx.font = '11px Consolas, Menlo, monospace'
+  ctx.textAlign = 'left'
+  ctx.fillText(`Y · ${channels[xyY.value]?.name ?? 'Y'}`, left + 9, top + 15)
+  ctx.textAlign = 'right'
+  ctx.fillText(`X · ${channels[xyX.value]?.name ?? 'X'}`, right - 8, bottom - 10)
+  ctx.textAlign = 'left'
+  if (xyX.value === xyY.value || !xyCount) {
+    ctx.textAlign = 'center'
+    ctx.font = '13px "Microsoft YaHei UI", system-ui, sans-serif'
+    ctx.fillText(xyX.value === xyY.value ? '请选择两个不同通道' : '等待同步 XY 数据', cx, cy - 14)
+    ctx.textAlign = 'left'
+    return
+  }
+  const first = (xyHead + XY_MAX_POINTS - xyCount) % XY_MAX_POINTS
+  let peak = .0005
+  for (let i = 0; i < xyCount; ++i) {
+    const p = ((first + i) % XY_MAX_POINTS) * 2
+    peak = Math.max(peak, Math.abs(xyRing[p]), Math.abs(xyRing[p + 1]))
+  }
+  const scale = Math.min(width, height) * .44 / peak
+  ctx.strokeStyle = 'rgba(112,159,189,.34)'
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.moveTo(left, cy + .5); ctx.lineTo(right, cy + .5)
+  ctx.moveTo(cx + .5, top); ctx.lineTo(cx + .5, bottom)
+  ctx.stroke()
+  ctx.save()
+  ctx.beginPath(); ctx.rect(left, top, width, height); ctx.clip()
+  ctx.fillStyle = '#6ceac6'; ctx.globalAlpha = .68
+  for (let i = 0; i < xyCount; ++i) {
+    const p = ((first + i) % XY_MAX_POINTS) * 2
+    ctx.fillRect(cx + xyRing[p] * scale - .8, cy - xyRing[p + 1] * scale - .8, 1.6, 1.6)
+  }
+  ctx.restore()
+}
 
 function formatRate(rate: number): string {
   if (rate >= 1e9) return `${Number((rate / 1e9).toFixed(3))} GSa/s`
@@ -117,6 +187,10 @@ function drawScope() {
   }
   ctx.fillStyle = '#60748b'
   ctx.font = '11px Consolas, Menlo, monospace'
+  if (scopeMode.value === 'xy') {
+    drawXY(ctx, left, right, top, bottom)
+    return
+  }
   ctx.fillText('0', left, height - 10)
   const windowSeconds = previewFrameCount.value / (actualRate.value || form.rate || 1)
   ctx.textAlign = 'right'
@@ -208,6 +282,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       preview.value = event.data || []
       previewStart.value = event.start_index || 0
       previewFrameCount.value = event.frames || 0
+      acceptAlignedSamples(event.aligned_samples)
       scheduleDraw()
       break
     case 'stopped':
@@ -231,6 +306,15 @@ watch([rates, selectedMask], () => {
   if (!live.value && rates.value.length && !rates.value.includes(form.rate)) form.rate = preferredSampleRate(rates.value)
 }, { immediate: true })
 watch([scopeMode, () => form.unit, selectedMask], scheduleDraw)
+watch([xyX, xyY], () => { clearXY(); scheduleDraw() })
+watch(selectedMask, () => {
+  const ids = selected.value.map(ch => ch.id)
+  if (!ids.includes(xyX.value)) xyX.value = ids[0] ?? 0
+  if (!ids.includes(xyY.value) || xyY.value === xyX.value)
+    xyY.value = ids.find(id => id !== xyX.value) ?? xyX.value
+  clearXY()
+  scheduleDraw()
+})
 watch(page, async () => {
   await nextTick()
   resizeObserver?.disconnect()
@@ -296,6 +380,7 @@ async function beginRecord() {
   form.names = channels.map(c => c.name.trim())
   previewChannels = selected.value.map(c => c.id)
   preview.value = []; previewFrameCount.value = 0
+  clearXY()
   captured.value = 0; written.value = 0; pending.value = 0; elapsed.value = 0
   actualRate.value = 0; errorText.value = ''
   await nextTick()
@@ -369,16 +454,28 @@ async function changeSource() {
             <div class="scope-toolbar">
               <div class="scope-label"><span class="live-indicator" :class="{ running: live }"></span>示波视图</div>
               <div class="scope-toolbar-end">
-                <div class="trace-legend">
+                <div v-if="scopeMode === 'xy'" class="xy-pickers">
+                  <label class="xy-picker">X
+                    <el-select v-model="xyX" size="small" aria-label="李萨如 X 轴通道">
+                      <el-option v-for="ch in selected" :key="ch.id" :label="`CH${ch.id+1} · ${ch.name}`" :value="ch.id" />
+                    </el-select>
+                  </label>
+                  <label class="xy-picker">Y
+                    <el-select v-model="xyY" size="small" aria-label="李萨如 Y 轴通道">
+                      <el-option v-for="ch in selected" :key="ch.id" :label="`CH${ch.id+1} · ${ch.name}`" :value="ch.id" />
+                    </el-select>
+                  </label>
+                </div>
+                <div v-else class="trace-legend">
                   <span v-for="ch in selected" :key="ch.id" class="trace-key"><i :style="{ background: ch.color }"></i>{{ ch.name }}</span>
                 </div>
-                <el-segmented v-model="scopeMode" class="scope-mode" :options="[{ label: '叠加', value: 'overlay' }, { label: '分轨', value: 'stack' }]" size="small" />
+                <el-segmented v-model="scopeMode" class="scope-mode" :options="[{ label: '叠加', value: 'overlay' }, { label: '分轨', value: 'stack' }, { label: 'XY', value: 'xy', disabled: selected.length < 2 }]" size="small" />
               </div>
             </div>
             <div ref="scopeViewport" class="scope-viewport"><canvas ref="scopeCanvas" class="scope-canvas"></canvas></div>
             <div class="scope-foot">
-              <span>{{ previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
-              <span>{{ form.unit }} <span class="muted">·</span> {{ selected.length }} CH</span>
+              <span>{{ scopeMode === 'xy' ? `${formatCount(xyDisplayCount)} / ${XY_MAX_POINTS} 点（显示上限）` : previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
+              <span>{{ scopeMode === 'xy' ? '同步点绘 · 完整数据正常写盘' : `${form.unit} · ${selected.length} CH` }}</span>
             </div>
           </section>
 

@@ -33,6 +33,8 @@ export type AcqEvent = {
   pending_blocks?: number
   elapsed_s?: number
   data?: [number, number][][]
+  /** Time-aligned preview samples (<=512 rows, enabled channels in ascending order). */
+  aligned_samples?: number[][]
   frames?: number
   files?: number
   output?: string

@@ -45,7 +45,11 @@ button{cursor:pointer}
 .trace-legend{display:flex;align-items:center;gap:14px;min-width:0;overflow:hidden}
 .trace-key{display:inline-flex;align-items:center;gap:7px;color:#aabdd0;font-size:11px;white-space:nowrap;max-width:100px;text-overflow:ellipsis;overflow:hidden}
 .trace-key i,.checkbox-label i{width:8px;height:8px;flex-shrink:0;border-radius:50%}
-.scope-mode{width:124px;flex:0 0 124px}
+.scope-mode{width:178px;flex:0 0 178px}
+.xy-pickers{display:flex;align-items:center;gap:9px;min-width:0}
+.xy-picker{display:flex;align-items:center;gap:6px;font:600 11px Consolas,monospace;color:#91abc2;white-space:nowrap}
+.xy-picker .el-select{width:104px;flex:0 1 104px;min-width:64px}
+.application .xy-picker .el-select__wrapper{height:28px;min-height:28px}
 .scope-viewport{position:relative;flex:1;min-height:220px;min-width:0}
 .scope-canvas{display:block;width:100%;height:100%}
 .scope-foot{height:34px;flex:0 0 34px;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#111b2a;border-top:1px solid #263448;padding:0 14px;color:#8196ad;font:11px 'IBM Plex Mono',Consolas,monospace}
@@ -123,6 +127,6 @@ button{cursor:pointer}
 .application .el-button--primary:hover{background:#87dbf2;border-color:#87dbf2}
 .application .el-button--danger{background:#b95755;border-color:#b95755}
 @media(max-width:1250px){.application{--ui-aside:300px}.capture-main{padding:14px 15px 12px}.control-scroll{padding-left:16px;padding-right:16px}.trace-legend{gap:8px}.metric{padding:12px 11px 10px}.scope-toolbar{padding:0 12px}}
-@media(max-width:1100px){.application{--ui-aside:288px}.scope-toolbar-end{gap:9px}.scope-mode{width:116px;flex-basis:116px}.trace-key{font-size:10px;max-width:74px}}
+@media(max-width:1100px){.application{--ui-aside:288px}.scope-toolbar-end{gap:9px}.scope-mode{width:160px;flex-basis:160px}.xy-pickers{gap:5px}.xy-picker{gap:4px}.xy-picker .el-select{width:80px;flex-basis:80px}.trace-key{font-size:10px;max-width:74px}}
 @media(max-width:980px){.record-metrics{grid-template-columns:repeat(2,1fr);height:auto;min-height:120px}.metric:nth-child(2){border-right:0}.metric:nth-child(-n+2){border-bottom:1px solid #29394c}.splitter-layout{grid-template-columns:1fr}}
 @media(max-height:760px){.scope-surface{min-height:270px}.control-scroll{padding-bottom:8px}.settings-group{padding-top:13px;padding-bottom:14px}.capture-main{padding-top:12px}.record-metrics{height:70px;min-height:70px}.metric{padding-top:9px;padding-bottom:8px}}

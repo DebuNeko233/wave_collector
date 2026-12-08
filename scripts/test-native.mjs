@@ -18,12 +18,32 @@ try {
   assert.equal(Object.hasOwn(probe, 'legacy_available'), false, 'legacy wrapper must not be used')
   if (process.platform === 'win32') assert.equal(probe.hantek_sdk_linked, true)
   const logs = run(['--mode','record','--source','mock','--rate','20000','--mask','3','--max-seconds','1','--segment-seconds','1','--segment-mb','1','--output',temp,'--unit','mV','--names','X|Y|x2|y2'])
-  const start = logs.split('\n').map(s => { try { return JSON.parse(s) } catch { return null } }).find(x => x?.type === 'started')
+  const messages = logs.split('\n').map(s => { try { return JSON.parse(s) } catch { return null } }).filter(Boolean)
+  const previews = messages.filter(x => x.type === 'preview')
+  assert.ok(previews.length, 'Expected realtime preview data')
+  for (const packet of previews) {
+    assert.ok(Array.isArray(packet.aligned_samples))
+    assert.ok(packet.aligned_samples.length > 0 && packet.aligned_samples.length <= 512)
+    assert.ok(packet.aligned_samples.every(sample => sample.length === 2 && sample.every(Number.isFinite)))
+    assert.equal(packet.data.length, 2)
+    assert.ok(packet.data.every(channel => channel.length === 180))
+  }
+  const start = messages.find(x => x.type === 'started')
   const stop = logs.split('\n').map(s => { try { return JSON.parse(s) } catch { return null } }).find(x => x?.type === 'stopped')
   assert.ok(start?.folder && stop?.written > 0)
   assert.equal(stop.captured, stop.written)
   const files = readdirSync(start.folder).filter(f => f.endsWith('.zwraw'))
   assert.ok(files.length >= 1)
+  const samplePreview = previews[0]
+  const stride = Math.ceil(samplePreview.frames / 512)
+  const rawFile = readFileSync(join(start.folder, files[0]))
+  for (let i = 0; i < Math.min(samplePreview.aligned_samples.length, 10); ++i) {
+    const index = samplePreview.start_index + i * stride
+    const byteOffset = 64 + index * 2 * 4
+    assert.ok(byteOffset + 8 <= rawFile.length)
+    assert.ok(Math.abs(rawFile.readFloatLE(byteOffset) - samplePreview.aligned_samples[i][0]) < 1e-6)
+    assert.ok(Math.abs(rawFile.readFloatLE(byteOffset + 4) - samplePreview.aligned_samples[i][1]) < 1e-6)
+  }
   const metadata = JSON.parse(readFileSync(join(start.folder,'metadata.json'),'utf8'))
   assert.equal(metadata.channel_mask, 3)
   assert.equal(metadata.canonical_unit, 'V')

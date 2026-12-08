@@ -223,6 +223,19 @@ static void preview(const Block& b, int mask, double rate) {
         }
         o << ']';
     }
+    // Bounded, time-aligned samples for XY; the recorder still writes all frames.
+    constexpr size_t maxPoints = 512;
+    const size_t stride = std::max<size_t>(1, (b.frames + maxPoints - 1) / maxPoints);
+    o << "],\"aligned_samples\":[";
+    for (size_t i = 0; i < b.frames; i += stride) {
+        if (i) o << ',';
+        o << '[';
+        for (size_t j = 0; j < channels.size(); ++j) {
+            if (j) o << ',';
+            o << std::setprecision(7) << b.data[i * channels.size() + j];
+        }
+        o << ']';
+    }
     send(o.str() + "]}");
 }
 static void writeMetadata(const fs::path& folder, const std::string& source, const std::string& continuity,

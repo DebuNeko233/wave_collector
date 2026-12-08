@@ -46,3 +46,8 @@ HT6004BX 原厂 `YT_NORMAL` / `dsoHTGetData` 读取的是**重复触发窗口**�
 采样率选项按 HT6004BX SDK 时基表生成，但当前仅开放已实现的 NORMAL 模式（索引 0～23），不必先连接设备；1 MSa/s 附近的相邻档位为 1.25 MSa/s 和 500 kSa/s，默认取最近的 1.25 MSa/s。列表表示**标称硬件档位**，不是 USB 无缝流式吞吐保障。实际记录采样率以 `dsoGetSampleRate` 返回值为准。
 
 Electron 37 + electron-vite 输出预加载文件为 `out/preload/index.mjs`。主进程必须使用相同文件名，否则 `window.acquisition` 未定义。界面在桥接失效时会展示明确错误，采样率列表仍可使用。
+
+
+## 实时 XY 李萨如点绘
+
+示波视图支持叠加、分轨、XY 三种模式。XY 默认 CH1/CH2，可以选择任意两个已启用通道。C++ 每 100ms 至多发送一次预览，其中最多包含 512 组同步 XY 数据，前端使用非响应式固定容量 4096 点 Float32Array 环形缓冲和 Canvas 点绘。点数不随录制时间增长，显示抽样不影响完整的 .zwraw 文件写盘。HT6004BX NORMAL 模式跨窗口连续性仍未经验证。
