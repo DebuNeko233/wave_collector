@@ -218,6 +218,14 @@ app.whenReady().then(() => {
     })
     return { started: true }
   })
+  ipcMain.handle('acq:crt-update', async (_, cfg: CrtRunConfig) => {
+    if (!recording || !recorder || !recorder.stdin.writable)
+      throw new Error('没有正在运行的采集进程')
+    const flags = crtFlags(cfg)
+    // Framed ASCII-only, validated numeric arguments, never modify raw ADC/USB settings.
+    recorder.stdin.write('crt ' + flags.join(' ') + '\n')
+    return { updated: true }
+  })
   ipcMain.handle('acq:stop', async () => {
     if (!recorder) return { stopped: true }
     recorder.stdin.write('stop\n')
