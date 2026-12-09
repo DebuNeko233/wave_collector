@@ -3,28 +3,8 @@
  * The TTL output is UNVERIFIED. Never silently infer polarity or draw retrace.
  * Operates on display-only decimated samples. Stored acquisition is untouched.
  */
-export type TtlMode = 'unverified' | 'active_high' | 'active_low' | 'sync_pulse'
-export type DebugCandidate = 'none' | 'high' | 'low' | 'raw'
-export type CtrBackground = 'dark' | 'white'
-export interface InjectorConfig {
-  xChannel: number
-  yChannel: number
-  ttlChannel: number
-  ttlMode: TtlMode
-  ttlThresholdV: number
-  ttlDelaySamples: number
-  debugCandidate: DebugCandidate
-  centerXV: number
-  centerYV: number
-  pixelsPerVX: number
-  pixelsPerVY: number
-  invertX: boolean
-  invertY: boolean
-  persistenceSeconds: number
-  pointSizePx: number
-  brightness: number
-  background: CtrBackground
-}
+import type { InjectorConfig } from '../../shared/injectorConfig'
+export type { InjectorConfig, TtlMode, DebugCandidate, CtrBackground } from '../../shared/injectorConfig'
 export const injectorDefaults: InjectorConfig = {
   xChannel: 0, yChannel: 1, ttlChannel: 2,
   ttlMode: 'unverified', ttlThresholdV: 0, ttlDelaySamples: 0,

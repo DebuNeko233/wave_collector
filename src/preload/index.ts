@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { InjectorConfig } from '../renderer/src/injectorCRT'
+import type { InjectorConfig } from '../shared/injectorConfig'
 
 export type Source = 'mock' | 'hantek'
 export type Unit = 'V' | 'mV'
