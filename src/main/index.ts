@@ -165,7 +165,8 @@ app.whenReady().then(() => {
             JSON.stringify({
               format: 'nv6200a-crt-display-v1',
               channel_clock: 'same HT6004BX ADC device; physical continuity unverified',
-              ttl_polarity_confirmed: ['active_high', 'active_low'].includes(
+              ttl_polarity_hardware_verified: false,
+              ttl_polarity_user_selected: ['active_high', 'active_low'].includes(
                 String((cfg.injector as { ttlMode?: string }).ttlMode)),
               ...(cfg.injector as object)
             }, null, 2), { encoding: 'utf8', flag: 'wx' })
