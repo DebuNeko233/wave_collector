@@ -149,6 +149,8 @@ export interface ScopePlateau {
   x0: number
   x1: number
   volts: number
+  /** Prevent connecting independently triggered capture windows. */
+  sliceStart: number
 }
 export function projectPlateaus(slices: readonly TimeSlice[], channel: number,
                                 view: ScopeWindow, columns: number,
@@ -191,10 +193,24 @@ export function projectPlateaus(slices: readonly TimeSlice[], channel: number,
         run.x1 = x1
       } else {
         flush()
-        run = { x0, x1, volts }
+        run = { x0, x1, volts, sliceStart: slice.start }
       }
     }
     flush()
   }
   return segments
+}
+
+
+/** Measured transitions between adjacent plateau bins in one captured window. */
+export function projectPlateauEdges(segments: readonly ScopePlateau[],
+                                   toleranceVolts: number) {
+  const edges: Array<{ x: number, from: number, to: number }> = []
+  for (let i = 1; i < segments.length; i++) {
+    const a = segments[i - 1], b = segments[i]
+    if (a.sliceStart !== b.sliceStart || Math.abs(a.x1 - b.x0) > 1e-6 ||
+        Math.abs(a.volts - b.volts) <= toleranceVolts) continue
+    edges.push({ x: b.x0, from: a.volts, to: b.volts })
+  }
+  return edges
 }
