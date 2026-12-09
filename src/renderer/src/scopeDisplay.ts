@@ -38,7 +38,9 @@ export const defaultScopeDisplay = (): ScopeDisplaySettings => ({
 /** Copy only validated envelope packets; never construct interpolated samples. */
 export class ScopeHistory {
   private slices_: TimeSlice[] = []
-  constructor(readonly maxPackets = 180) {
+  readonly maxPackets: number
+  constructor(maxPackets = 180) {
+    this.maxPackets = maxPackets
     if (!Number.isInteger(maxPackets) || maxPackets < 1 || maxPackets > 2000)
       throw new RangeError('Invalid scope history capacity')
   }
