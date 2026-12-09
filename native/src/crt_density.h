@@ -185,7 +185,7 @@ public:
         o << "{\"type\":\"crt_density\",\"width\":" << c_.width
           << ",\"height\":" << c_.height
           << ",\"encoding\":\"" << (dense ? "dense_u16" : "sparse_u32_u16") << "\""
-          << ",\"data\":\"" << crtBase64(bytes) << "\""
+          << ",\"data_base64\":\"" << crtBase64(bytes) << "\""
           << ",\"processed\":" << input_ << ",\"visible\":" << visible_
           << ",\"blanked\":" << hidden_ << ",\"unknown\":" << unknown_
           << ",\"invalid\":" << invalid_ << ",\"out_of_range\":" << outside_
