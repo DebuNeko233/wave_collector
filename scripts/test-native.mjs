@@ -32,7 +32,7 @@ try {
   const stop = logs.split('\n').map(s => { try { return JSON.parse(s) } catch { return null } }).find(x => x?.type === 'stopped')
   assert.ok(start?.folder && stop?.written > 0)
   assert.equal(stop.captured, stop.written)
-  for (const p of previewEvents) {
+  for (const p of previews) {
     assert.equal(p.ttl_aligned.length, p.aligned_samples.length)
     assert.ok(p.ttl_aligned.every(v => v === null), 'CH3 disabled: TTL must be unknown, not fake zero')
   }
