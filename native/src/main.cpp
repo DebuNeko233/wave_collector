@@ -206,7 +206,9 @@ public:
     size_t size() { std::lock_guard lk(mu_); return used_; }
 };
 static void preview(const Block& b, int mask, double rate, int ttlChannel, int ttlDelaySamples) {
-    auto channels = channelsFromMask(mask); constexpr size_t buckets = 180;
+    if (b.frames == 0) return;
+    auto channels = channelsFromMask(mask);
+    const size_t buckets = std::min<size_t>(180, b.frames);
     std::ostringstream o; o << "{\"type\":\"preview\",\"start_index\":" << b.start << ",\"frames\":" << b.frames << ",\"rate\":" << rate << ",\"data\":[";
     for (size_t j = 0; j < channels.size(); ++j) {
         if (j) o << ',';
