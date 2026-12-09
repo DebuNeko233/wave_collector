@@ -172,6 +172,7 @@ public:
 #ifdef _WIN32
 #include "hantek_device.h"
 #endif
+#include "stream_probe.h"
 
 struct Segment {
     std::string name;
@@ -476,11 +477,81 @@ static int exportCsv(const Args& args) {
     send("{\"type\":\"export_done\",\"files\":" + std::to_string(csvIndex) + ",\"frames\":" + std::to_string(emitted) + ",\"output\":" + quoted(utf8path(out)) + "}");
     return 0;
 }
+static std::string streamProbeStatsJson(const char* event, const StreamDiagnostics& d,
+                                        double elapsedSeconds, bool finished) {
+    std::ostringstream o;
+    o << "{\"type\":" << quoted(event)
+      << ",\"elapsed_s\":" << std::fixed << std::setprecision(3) << elapsedSeconds
+      << ",\"samples\":" << d.samples
+      << ",\"sdk_reads\":" << d.reads
+      << ",\"empty_reads\":" << d.emptyReads
+      << ",\"window_restarts\":" << d.restarts
+      << ",\"suspected_overruns\":" << d.overrunRisks
+      << ",\"max_poll_gap_ms\":" << std::setprecision(2) << d.maxPollGapMs
+      << ",\"last_cursor\":" << d.lastCursor
+      << ",\"last_address\":" << d.lastAddress
+      << ",\"last_state\":" << d.lastState
+      << ",\"hardware_continuity_verified\":false"
+      << ",\"experiment_complete\":" << (finished ? "true" : "false") << '}';
+    return o.str();
+}
+static int streamProbe(const Args& args) {
+    const std::string source = args.get("--source", "mock");
+    const std::string format = args.get("--stream-mode", "scan");
+    if (format != "scan" && format != "roll")
+        throw std::runtime_error("--stream-mode must be scan or roll");
+    const bool roll = format == "roll";
+    const int timebase = static_cast<int>(args.integer("--timebase", roll ? 27 : 25, 25, 35));
+    if (roll && timebase < 27) throw std::runtime_error("ROLL timebase must be 27..35");
+    const int mask = static_cast<int>(args.integer("--mask", 3, 1, 15));
+    const int seconds = static_cast<int>(args.integer("--seconds", 10, 1, 3600));
+    const int pollMs = static_cast<int>(args.integer("--poll-ms", 20, 5, 250));
+    const auto channels = channelsFromMask(mask);
+
+    std::unique_ptr<StreamProbe> probe;
+    if (source == "mock") probe = std::make_unique<MockStreamProbe>();
+#ifdef _WIN32
+    else if (source == "hantek") probe = std::make_unique<HantekScanProbe>();
+#endif
+    else throw std::runtime_error("Stream probe source unsupported; use mock or Windows hantek");
+    const double rate = probe->open(mask, timebase, roll);
+    send("{\"type\":\"stream_probe_started\",\"source\":" + quoted(source) +
+         ",\"stream_mode\":" + quoted(format) + ",\"timebase\":" + std::to_string(timebase) +
+         ",\"channel_mask\":" + std::to_string(mask) + ",\"rate_hz\":" +
+         std::to_string(rate) + ",\"hardware_continuity_verified\":false}");
+    const auto started = Clock::now();
+    auto lastStats = started;
+    std::vector<float> interleaved;
+    while (Clock::now() - started < std::chrono::seconds(seconds)) {
+        const auto frames = probe->poll(interleaved);
+        if (interleaved.size() != frames * channels.size())
+            throw std::runtime_error("SDK probe returned misaligned channel data");
+        for (const float voltage : interleaved)
+            if (!std::isfinite(voltage)) throw std::runtime_error("SDK probe returned invalid voltage");
+        const auto now = Clock::now();
+        if (now - lastStats >= std::chrono::seconds(1)) {
+            send(streamProbeStatsJson("stream_probe_stats", probe->diagnostics(),
+                 std::chrono::duration<double>(now - started).count(), false));
+            lastStats = now;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(pollMs));
+    }
+    const auto elapsed = std::chrono::duration<double>(Clock::now() - started).count();
+    send(streamProbeStatsJson("stream_probe_done", probe->diagnostics(), elapsed, true));
+    // Even perfect cursor bookkeeping cannot prove the SDK's scan restarts are gapless.
+    return 0;
+}
 static int programMain(int argc, char** argv) {
     try {
         Args args(argc, argv);
         const auto mode = args.get("--mode", "record");
         if (mode == "record") return record(args);
+        if (mode == "stream-probe") return streamProbe(args);
+        if (mode == "stream-selftest") {
+            testScanCursor();
+            send("{\"type\":\"stream_selftest\",\"passed\":true,\"hardware_tested\":false}");
+            return 0;
+        }
         if (mode == "export") return exportCsv(args);
         if (mode == "capabilities") {
             const std::string source = args.get("--source", "mock");
