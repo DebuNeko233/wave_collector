@@ -100,6 +100,7 @@ const showLog = ref(false)
 const bridgeReady = ref(false)
 const nativeAvailable = ref(false)
 const live = ref(false)
+const displayOnly = ref(false)
 const stopping = ref(false)
 const exporting = ref(false)
 const replaying = ref(false)
@@ -123,7 +124,7 @@ const selectedMask = computed(() => channels.reduce((v, ch) => v | (ch.enabled ?
 const rates = computed(() => supportedSampleRates(form.source, selectedMask.value))
 const rateOptions = computed(() => rates.value.map(rate => ({ value: rate, label: formatRate(rate) })))
 const displayRate = computed(() => formatRate(actualRate.value || form.rate))
-const statusText = computed(() => stopping.value ? '正在保存' : live.value ? '采集中' : replaying.value ? '回放中' : '就绪')
+const statusText = computed(() => stopping.value ? (displayOnly.value ? '正在停止' : '正在保存') : live.value ? (displayOnly.value ? '仅显示中' : '采集中') : replaying.value ? '回放中' : '就绪')
 const statusTone = computed(() => stopping.value ? 'busy' : live.value ? 'active' : 'idle')
 const previewFrameCount = ref(0)
 const previewStart = ref(0)
@@ -361,6 +362,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       break
     case 'started':
       live.value = true; stopping.value = false; errorText.value = ''
+      displayOnly.value = event.display_only === true
       crtFullFrame.value = Boolean(event.crt_density_active)
       crtGeneration.value = 0
       lastDisplayLossLog = 0
@@ -368,7 +370,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       sessionPath.value = event.folder || ''
       actualRate.value = event.rate || 0
       continuity.value = event.continuity || ''
-      log(`采集开始 · ${sessionPath.value}`)
+      log(displayOnly.value ? '仅显示已启动 · 不保存文件' : `采集开始 · ${sessionPath.value}`)
       if (continuity.value.includes('UNVERIFIED')) log('硬件触发窗口间的连续性未经验证', 'warn')
       break
     case 'stats':
@@ -414,7 +416,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
     case 'stopped':
       captured.value = event.captured || 0; written.value = event.written || 0
       live.value = false; stopping.value = false
-      log(`写入完成 · ${formatCount(written.value)} 帧`)
+      log(displayOnly.value ? '仅显示已停止' : `写入完成 · ${formatCount(written.value)} 帧`)
       break
     case 'process_exit':
       live.value = false; stopping.value = false
@@ -534,16 +536,19 @@ async function pickInput() {
   const path = await window.acquisition.chooseInput()
   if (path) splitter.input = path
 }
-async function beginRecord() {
+async function beginRecord(save = true) {
   if (!bridgeReady.value || !nativeAvailable.value) return ElMessage.error('原生采集程序不可用')
   if (replaying.value) return ElMessage.warning('请先完成离线回放')
   if (!selectedMask.value) return ElMessage.warning('请开启至少一个通道')
-  if (!form.output) return ElMessage.warning('请选择记录目录')
+  if (save && !form.output) return ElMessage.warning('请选择记录目录')
   if (!rates.value.includes(form.rate)) return ElMessage.warning('请选择有效采样率')
   if (channels.some(c => !c.name.trim() || c.name.includes('|'))) return ElMessage.warning('通道名不能为空且不能包含 |')
   if (scopeMode.value === 'injector' && !ttlReady.value)
     return ElMessage.warning('注入机显示需要启用三个不同的 X/Y/TTL 通道')
   previewSourceMask.value = null
+  displayOnly.value = !save
+  sessionPath.value = ''
+  freeDiskGb.value = null
   form.mask = selectedMask.value
   form.names = channels.map(c => c.name.trim())
   previewChannels = selected.value.map(c => c.id)
@@ -556,11 +561,11 @@ async function beginRecord() {
   scheduleDraw()
   try {
     localStorage.setItem('wave-collector-ui', JSON.stringify({ names: form.names, output: form.output }))
-    await window.acquisition.record({
-      ...form, names: [...form.names], injector: { ...injector, rasterWidth: 800, rasterHeight: 500 }
-    })
+    const cfg = { ...form, names: [...form.names], injector: { ...injector, rasterWidth: 800, rasterHeight: 500 } }
+    if (save) await window.acquisition.record(cfg)
+    else await window.acquisition.display(cfg)
     live.value = true
-  } catch (e) { log(String(e), 'error'); ElMessage.error(String(e)) }
+  } catch (e) { displayOnly.value = false; log(String(e), 'error'); ElMessage.error(String(e)) }
 }
 async function replayExisting() {
   if (!bridgeReady.value || !nativeAvailable.value || live.value || replaying.value)
@@ -697,7 +702,7 @@ async function changeSource() {
 
           <div class="record-metrics">
             <div class="metric"><small>已采集</small><strong>{{ formatCount(captured) }}</strong><span>frames</span></div>
-            <div class="metric"><small>已写入</small><strong>{{ formatCount(written) }}</strong><span>frames</span></div>
+            <div class="metric"><small>{{ displayOnly ? '显示模式' : '已写入' }}</small><strong>{{ displayOnly ? 'LIVE' : formatCount(written) }}</strong><span>{{ displayOnly ? '无存盘' : 'frames' }}</span></div>
             <div class="metric"><small>缓冲队列</small><strong>{{ pending }}</strong><span>/ 128<span v-if="crtFullFrame"> · 显示 {{ displayPending }}/32</span></span></div>
             <div class="metric"><small>记录时长</small><strong>{{ formatSeconds(elapsed) }}</strong></div>
           </div>
@@ -759,10 +764,13 @@ async function changeSource() {
             </section>
           </div>
           <div class="capture-actions">
-            <el-button v-if="!live" type="primary" size="large" :icon="VideoPlay" :disabled="!bridgeReady || !nativeAvailable || !rates.length || !selected.length" @click="beginRecord">开始采集</el-button>
-            <el-button v-else type="danger" size="large" :icon="VideoPause" :loading="stopping" @click="stopRecord">停止并保存</el-button>
-            <span v-if="sessionPath" :title="sessionPath" class="record-location">{{ sessionPath }}</span>
-            <span v-else class="action-hint">{{ live ? '正在写入' : '设备就绪后可开始' }}</span>
+            <div v-if="!live" class="capture-start-row">
+              <el-button type="primary" size="large" :icon="VideoPlay" :disabled="!bridgeReady || !nativeAvailable || !rates.length || !selected.length || replaying" @click="beginRecord(true)">开始采集</el-button>
+              <el-button size="large" class="display-only-button" :disabled="!bridgeReady || !nativeAvailable || !rates.length || !selected.length || replaying" @click="beginRecord(false)">仅显示</el-button>
+            </div>
+            <el-button v-else type="danger" size="large" :icon="VideoPause" :loading="stopping" @click="stopRecord">{{ displayOnly ? '停止显示' : '停止并保存' }}</el-button>
+            <span v-if="sessionPath && !displayOnly" :title="sessionPath" class="record-location">{{ sessionPath }}</span>
+            <span v-else class="action-hint">{{ live ? (displayOnly ? '实时显示 · 不保存' : '正在写入') : '设备就绪后可开始' }}</span>
           </div>
         </aside>
       </div>
@@ -859,7 +867,7 @@ async function changeSource() {
         <div class="splitter-footer"><span>zhuru-wave-v1 格式 · 按相同样本帧导出</span><el-button type="primary" size="large" :icon="Download" :loading="exporting" :disabled="!bridgeReady" @click="exportCsv">导出 CSV</el-button></div>
       </main>
 
-      <footer class="app-statusbar"><span class="status-connection" :class="{ ok: bridgeReady && nativeAvailable }"><i></i>{{ bridgeReady && nativeAvailable ? '采集服务已就绪' : '采集服务未连接' }}</span><span v-if="live && freeDiskGb !== null">剩余 {{ freeDiskGb.toFixed(1) }} GB</span><span>Wave Collector · HT6004BX SDK</span></footer>
+      <footer class="app-statusbar"><span class="status-connection" :class="{ ok: bridgeReady && nativeAvailable }"><i></i>{{ bridgeReady && nativeAvailable ? '采集服务已就绪' : '采集服务未连接' }}</span><span v-if="live && !displayOnly && freeDiskGb !== null">剩余 {{ freeDiskGb.toFixed(1) }} GB</span><span>Wave Collector · HT6004BX SDK</span></footer>
     </div>
   </div>
 </template>
