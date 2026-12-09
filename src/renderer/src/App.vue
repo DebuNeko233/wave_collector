@@ -103,6 +103,7 @@ const live = ref(false)
 const stopping = ref(false)
 const exporting = ref(false)
 const replaying = ref(false)
+const lastReplayPath = ref('')
 const previewSourceMask = ref<number | null>(null)
 const actualRate = ref(0)
 const captured = ref(0)
@@ -566,6 +567,11 @@ async function replayExisting() {
     return ElMessage.warning('当前无法导入波形')
   const input = await window.acquisition.chooseReplay()
   if (!input) return
+  lastReplayPath.value = input
+  await rebuildReplay(input)
+}
+async function rebuildReplay(input = lastReplayPath.value) {
+  if (!input || live.value || replaying.value) return
   scopeMode.value = 'injector'
   page.value = 'capture'
   replaying.value = true
@@ -662,6 +668,7 @@ async function changeSource() {
                   X CH{{ injector.xChannel + 1 }} · Y CH{{ injector.yChannel + 1 }} · TTL CH{{ injector.ttlChannel + 1 }}
                   <el-button link size="small" @click="page = 'settings'">设置</el-button>
                   <el-button link size="small" :disabled="!bridgeReady || live || replaying" @click="replayExisting">导入回放</el-button>
+                  <el-button v-if="lastReplayPath" link size="small" :disabled="live || replaying" @click="rebuildReplay()">按新设置重绘</el-button>
                 </div>
                 <div v-else class="trace-legend">
                   <span v-for="ch in selected" :key="ch.id" class="trace-key"><i :style="{ background: ch.color }"></i>{{ ch.name }}</span>
