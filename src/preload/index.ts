@@ -32,6 +32,7 @@ export type AcqEvent = {
   total_frames?: number
   ttl_present?: boolean
   crt_density_active?: boolean
+  display_only?: boolean
   generation?: number
   display_pending_blocks?: number
   display_reset_frames?: number
@@ -76,6 +77,7 @@ const api = {
   status: (): Promise<{ recording: boolean, available: boolean, platform: string, defaultOutput: string }> => ipcRenderer.invoke('acq:status'),
   capabilities: (source: Source, mask: number): Promise<{rates: number[], recommended: number, note: string}> => ipcRenderer.invoke('acq:capabilities', source, mask),
   record: (cfg: RecordingConfig): Promise<{ started: boolean }> => ipcRenderer.invoke('acq:record', cfg),
+  display: (cfg: RecordingConfig): Promise<{ started: boolean }> => ipcRenderer.invoke('acq:display', cfg),
   stop: (): Promise<{ stopped: boolean }> => ipcRenderer.invoke('acq:stop'),
   updateCrt: (cfg: InjectorConfig & { rasterWidth?: number, rasterHeight?: number }):
     Promise<{ updated: boolean }> => ipcRenderer.invoke('acq:crt-update', cfg),
