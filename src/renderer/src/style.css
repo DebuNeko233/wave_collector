@@ -166,3 +166,8 @@ button{cursor:pointer}
 .scope-display-settings .group-heading .el-button{font-size:11px;height:24px;margin-bottom:11px;white-space:nowrap}
 .scope-switches{display:flex;justify-content:space-between;gap:14px;margin-top:12px}
 .scope-switches label{display:flex;align-items:center;gap:10px;color:#95aabd;font-size:11px}
+
+/* Channel V/div stays in its lane; frame metadata lives in the footer. */
+.scope-foot>span:first-child,.scope-foot>span:last-child{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scope-foot>span:last-child{text-align:right}
+.scope-foot>.scope-frame-index{flex:0 0 auto;white-space:nowrap;color:#a5bbd0;text-align:center;font-variant-numeric:tabular-nums}

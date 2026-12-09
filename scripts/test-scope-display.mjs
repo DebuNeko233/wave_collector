@@ -89,3 +89,14 @@ assert.ok(acrossGap.some(s => s.x0 === 1200 && s.x1 === 1300),
 assert.ok(projectPlateauEdges(acrossGap, .025).every(edge => edge.x !== 1200),
   'Do not connect a different trigger window, even with a constant level')
 console.log('PASS: measured square-wave horizontal plateaus, vertical edges and unbridged gaps')
+
+
+// Layout regression: frame index must not overlap CH1 V/div inside the canvas.
+const { readFileSync } = await import('node:fs')
+const { resolve } = await import('node:path')
+const vue = readFileSync(resolve(import.meta.dirname, '../src/renderer/src/App.vue'), 'utf8')
+assert.match(vue, /class="scope-frame-index"/)
+assert.doesNotMatch(vue, /ctx\.fillText\([^\n]*previewStart\.value/,
+  'Frame index cannot be painted over a channel V\/div')
+const css = readFileSync(resolve(import.meta.dirname, '../src/renderer/src/style.css'), 'utf8')
+assert.match(css, /\.scope-foot>\.scope-frame-index\{/)

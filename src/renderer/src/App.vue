@@ -417,9 +417,6 @@ function drawScope() {
       }
     }
   })
-  ctx.fillStyle = '#65798e';ctx.textAlign = 'right'
-  ctx.fillText(`${formatCount(previewStart.value)} #`, right - 5, top + 14)
-  ctx.textAlign = 'left'
 }
 function handleEvent(event: AcqEvent & { start_index?: number }) {
   switch (event.type) {
@@ -819,6 +816,8 @@ async function exportCsv() {
             </div>
             <div class="scope-foot">
               <span>{{ scopeMode === 'injector' ? `有效预览 ${formatCount(crtCounts.visible)} · 消隐 ${formatCount(crtCounts.hidden)}` : scopeMode === 'xy' ? `${formatCount(xyDisplayCount)} / ${XY_MAX_POINTS} 点（显示上限）` : previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
+              <span v-if="(scopeMode === 'overlay' || scopeMode === 'stack') && previewFrameCount > 0"
+                class="scope-frame-index" :title="'起始帧 #' + formatCount(previewStart)">#{{ formatCount(previewStart) }}</span>
               <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)} · 显示遗漏 ${formatCount(crtCounts.dropped)}${crtCounts.saturated ? ' · 密度饱和 ' + formatCount(crtCounts.saturated) : ''}` : scopeMode === 'xy' ? (scopeDisplay.held ? '画面暂停' : '同步点绘') : (scopeDisplay.held ? '画面暂停' : (scopeHasGaps ? '预览窗口有间隔' : '分箱包络') + ' · ' + scopePacketCount + ' 组') }}</span>
             </div>
           </section>
