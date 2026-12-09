@@ -133,6 +133,7 @@ static int replayInjector(const Args& args) {
     constexpr std::uint64_t blockFrames = 8192;
     std::uint64_t packets = 0, displayed = 0;
     const auto emit = [&](const Block& b, int mask, double rate) {
+        if (packets >= maxPackets) return;
         preview(b, mask, rate, ttlChannel, ttlDelay);
         displayed += b.frames;
         ++packets;
@@ -192,7 +193,8 @@ static int replayInjector(const Args& args) {
     const auto rate = files.front().h.sampleRateHz;
     std::uint64_t total = 0;
     for (const auto& file : files) total += file.frames;
-    const auto blocks = (total + blockFrames - 1) / blockFrames;
+    std::uint64_t blocks = 0;
+    for (const auto& file : files) blocks += (file.frames + blockFrames - 1) / blockFrames;
     const auto chooseEvery = std::max<std::uint64_t>(1, (blocks + maxPackets - 1) / maxPackets);
     emitReplayStart(rate, mask, total, ttlChannel, "zwraw");
     std::uint64_t index = 0, blockIndex = 0;
@@ -208,7 +210,7 @@ static int replayInjector(const Args& args) {
                 b.frames = count;
                 b.data.resize(count * files.front().h.channelCount);
                 in.seekg(static_cast<std::streamoff>(
-                    sizeof(Header) + pos * b.data.size() / count * sizeof(float)));
+                    sizeof(Header) + pos * static_cast<std::uint64_t>(file.h.channelCount) * sizeof(float)));
                 if (!in.read(reinterpret_cast<char*>(b.data.data()),
                              static_cast<std::streamsize>(b.data.size() * sizeof(float))))
                     throw std::runtime_error("CRT replay file read failed");

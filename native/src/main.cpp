@@ -501,12 +501,15 @@ static int exportCsv(const Args& args) {
     send("{\"type\":\"export_done\",\"files\":" + std::to_string(csvIndex) + ",\"frames\":" + std::to_string(emitted) + ",\"output\":" + quoted(utf8path(out)) + "}");
     return 0;
 }
+#include "replay_injector.h"
+
 static int programMain(int argc, char** argv) {
     try {
         Args args(argc, argv);
         const auto mode = args.get("--mode", "record");
         if (mode == "record") return record(args);
         if (mode == "export") return exportCsv(args);
+        if (mode == "replay-injector") return replayInjector(args);
         if (mode == "capabilities") {
             const std::string source = args.get("--source", "mock");
             const int mask = (int)args.integer("--mask", 3, 1, 15);
