@@ -315,7 +315,7 @@ static void writeMetadata(const fs::path& folder, const std::string& source, con
     f << "\n  ]\n}\n";
     if (!f.good()) throw std::runtime_error("Failed writing metadata.json");
 }
-static int record(const Args& args) {
+static int record(const Args& args, bool displayOnly = false) {
     const std::string source = args.get("--source", "mock");
     const fs::path root = fromUtf8(args.get("--output", "recordings"));
     const int mask = (int)args.integer("--mask", 3, 1, 15);
@@ -344,10 +344,15 @@ static int record(const Args& args) {
     const double rate = device->connect(requested, mask);
     // Repeated NORMAL trigger windows are not known to be gapless.
     if (!std::isfinite(rate) || rate <= 0) throw std::runtime_error("Invalid acquired sample rate");
-    fs::create_directories(root);
-    fs::path folder = root / ("record_" + nowStamp());
-    for (int i = 2; fs::exists(folder); ++i) folder = root / ("record_" + nowStamp() + "_" + std::to_string(i));
-    fs::create_directories(folder);
+    fs::path folder;
+    // The monitor-only path MUST NOT create a recording folder or write raw data.
+    if (!displayOnly) {
+        fs::create_directories(root);
+        folder = root / ("record_" + nowStamp());
+        for (int i = 2; fs::exists(folder); ++i)
+            folder = root / ("record_" + nowStamp() + "_" + std::to_string(i));
+        fs::create_directories(folder);
+    }
     const uint64_t startMs = nowMillis();
     uint64_t framesPerFile = (uint64_t)std::max(1.0, std::floor(rate * segSec));
     uint64_t bytesFrames = (uint64_t)segMb * 1024ULL * 1024ULL / (ch.size() * sizeof(float));
@@ -360,7 +365,8 @@ static int record(const Args& args) {
     std::atomic<std::uint64_t> diskAvailable{std::numeric_limits<std::uint64_t>::max()};
     std::exception_ptr writerError;
     std::exception_ptr captureError;
-    std::thread writer([&]() {
+    std::thread writer;
+    if (!displayOnly) writer = std::thread([&]() {
         try {
             std::ofstream file;
             Header h;
@@ -493,6 +499,7 @@ static int record(const Args& args) {
     }
     send("{\"type\":\"started\",\"folder\":" + quoted(utf8path(folder)) + ",\"rate\":" + std::to_string(rate) +
          ",\"source\":" + quoted(device->source()) + ",\"continuity\":" + quoted(device->continuity()) +
+         ",\"display_only\":" + std::string(displayOnly ? "true" : "false") +
          ",\"crt_density_active\":" + std::string(crtConfig.enabled ? "true" : "false") + "}");
     // Process exit terminates the detached stdin monitor; it never touches device state.
     std::thread([crtLive, crtEnabled = crtConfig.enabled, mask] {
@@ -538,7 +545,8 @@ static int record(const Args& args) {
                 preview(b, mask, rate, displayTTLChannel, displayTTLDelay);
                 lastPreview = now;
             }
-            if (!queue.push(std::move(b))) throw std::runtime_error("Recorder buffer overflow: disk too slow, recording stopped");
+            if (!displayOnly && !queue.push(std::move(b)))
+                throw std::runtime_error("Recorder buffer overflow: disk too slow, recording stopped");
             if (!crtQueue && now - lastProgress >= std::chrono::seconds(1)) {
                 std::ostringstream o;
                 o << "{\"type\":\"stats\",\"captured\":" << frames << ",\"written\":" << written.load()
@@ -557,11 +565,13 @@ static int record(const Args& args) {
     }
     queue.finish();
     if (crtQueue) crtQueue->finish();
-    writer.join();
+    if (writer.joinable()) writer.join();
     if (crtWorker.joinable()) crtWorker.join();
     if (writerError) std::rethrow_exception(writerError);
     if (captureError) std::rethrow_exception(captureError);
-    send("{\"type\":\"stopped\",\"captured\":" + std::to_string(frames) + ",\"written\":" + std::to_string(written.load()) + ",\"folder\":" + quoted(utf8path(folder)) + "}");
+    send("{\"type\":\"stopped\",\"captured\":" + std::to_string(frames) + ",\"written\":" + std::to_string(written.load()) +
+         ",\"folder\":" + quoted(utf8path(folder)) +
+         ",\"display_only\":" + std::string(displayOnly ? "true" : "false") + "}");
     return 0;
 }
 struct FileDescriptor { fs::path path; Header h; uint64_t frames = 0; };
@@ -675,6 +685,7 @@ static int programMain(int argc, char** argv) {
         Args args(argc, argv);
         const auto mode = args.get("--mode", "record");
         if (mode == "record") return record(args);
+        if (mode == "view") return record(args, true);
         if (mode == "export") return exportCsv(args);
         if (mode == "replay-injector") return replayInjector(args);
         if (mode == "capabilities") {
