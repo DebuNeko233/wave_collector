@@ -106,6 +106,8 @@ const actualRate = ref(0)
 const captured = ref(0)
 const written = ref(0)
 const pending = ref(0)
+const displayPending = ref(0)
+const freeDiskGb = ref<number | null>(null)
 const elapsed = ref(0)
 const continuity = ref('')
 const sessionPath = ref('')
@@ -368,6 +370,9 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       captured.value = event.captured || 0
       written.value = event.written || 0
       pending.value = event.pending_blocks || 0
+      displayPending.value = event.display_pending_blocks || 0
+      if (typeof event.disk_free_bytes === 'number' && event.disk_free_bytes < 1e15)
+        freeDiskGb.value = event.disk_free_bytes / 1e9
       elapsed.value = event.elapsed_s || 0
       break
     case 'crt_reconfigured':
@@ -680,7 +685,7 @@ async function changeSource() {
           <div class="record-metrics">
             <div class="metric"><small>已采集</small><strong>{{ formatCount(captured) }}</strong><span>frames</span></div>
             <div class="metric"><small>已写入</small><strong>{{ formatCount(written) }}</strong><span>frames</span></div>
-            <div class="metric"><small>缓冲队列</small><strong>{{ pending }}</strong><span>/ 128</span></div>
+            <div class="metric"><small>缓冲队列</small><strong>{{ pending }}</strong><span>/ 128<span v-if="crtFullFrame"> · 显示 {{ displayPending }}/32</span></span></div>
             <div class="metric"><small>记录时长</small><strong>{{ formatSeconds(elapsed) }}</strong></div>
           </div>
 
@@ -841,7 +846,7 @@ async function changeSource() {
         <div class="splitter-footer"><span>zhuru-wave-v1 格式 · 按相同样本帧导出</span><el-button type="primary" size="large" :icon="Download" :loading="exporting" :disabled="!bridgeReady" @click="exportCsv">导出 CSV</el-button></div>
       </main>
 
-      <footer class="app-statusbar"><span class="status-connection" :class="{ ok: bridgeReady && nativeAvailable }"><i></i>{{ bridgeReady && nativeAvailable ? '采集服务已就绪' : '采集服务未连接' }}</span><span>Wave Collector · HT6004BX SDK</span></footer>
+      <footer class="app-statusbar"><span class="status-connection" :class="{ ok: bridgeReady && nativeAvailable }"><i></i>{{ bridgeReady && nativeAvailable ? '采集服务已就绪' : '采集服务未连接' }}</span><span v-if="live && freeDiskGb !== null">剩余 {{ freeDiskGb.toFixed(1) }} GB</span><span>Wave Collector · HT6004BX SDK</span></footer>
     </div>
   </div>
 </template>
