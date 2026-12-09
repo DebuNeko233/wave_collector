@@ -803,7 +803,7 @@ async function changeSource() {
             </div>
             <div class="scope-foot">
               <span>{{ scopeMode === 'injector' ? `有效预览 ${formatCount(crtCounts.visible)} · 消隐 ${formatCount(crtCounts.hidden)}` : scopeMode === 'xy' ? `${formatCount(xyDisplayCount)} / ${XY_MAX_POINTS} 点（显示上限）` : previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
-              <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)} · 显示遗漏 ${formatCount(crtCounts.dropped)}${crtCounts.saturated ? ' · 密度饱和 ' + formatCount(crtCounts.saturated) : ''}` : scopeMode === 'xy' ? '同步点绘 · 完整数据正常写盘' : `${form.unit} · ${selected.length} CH` }}</span>
+              <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)} · 显示遗漏 ${formatCount(crtCounts.dropped)}${crtCounts.saturated ? ' · 密度饱和 ' + formatCount(crtCounts.saturated) : ''}` : scopeMode === 'xy' ? (scopeDisplay.held ? '画面暂停' : '同步点绘') : (scopeDisplay.held ? '画面暂停' : (scopeHasGaps ? '预览窗口有间隔' : '分箱包络') + ' · ' + scopePacketCount + ' 组') }}</span>
             </div>
           </section>
 
@@ -856,6 +856,42 @@ async function changeSource() {
                 <span class="channel-index">CH{{ ch.id + 1 }}</span>
                 <el-input v-model="ch.name" size="small" :disabled="live" maxlength="60" :aria-label="`CH${ch.id+1} 名称`" />
                 <el-switch v-model="ch.enabled" size="small" :disabled="live" :aria-label="`CH${ch.id+1} 开关`" />
+              </div>
+            </section>
+
+            <section v-if="scopeMode !== 'injector'" class="settings-group scope-display-settings">
+              <div class="group-heading"><h2>示波显示</h2>
+                <el-button link size="small" @click="autoScope">自动适配</el-button>
+              </div>
+              <div v-if="scopeMode !== 'xy'" class="numeric-fields">
+                <div class="field"><label>时基</label>
+                  <el-select v-model="scopeDisplay.secondsPerDiv" aria-label="显示时基">
+                    <el-option v-for="entry in timeDivOptions" :key="entry.value" :value="entry.value" :label="entry.label" />
+                  </el-select>
+                </div>
+                <div class="field"><label>时间偏移 (格)</label>
+                  <el-input-number v-model="scopeDisplay.horizontalShiftDiv" :min="0" :max="50" :step="1" controls-position="right" />
+                </div>
+              </div>
+              <div class="numeric-fields">
+                <div class="field"><label>通道</label>
+                  <el-select v-model="scopeDisplay.adjustChannel" aria-label="调节通道">
+                    <el-option v-for="ch in selected" :key="ch.id" :value="ch.id" :label="'CH' + (ch.id + 1)" />
+                  </el-select>
+                </div>
+                <div class="field"><label>垂直档位</label>
+                  <el-select v-model="scopeDisplay.voltsPerDiv[scopeDisplay.adjustChannel]" aria-label="显示电压每格">
+                    <el-option v-for="entry in voltageDivOptions" :key="entry.value" :value="entry.value" :label="entry.label" />
+                  </el-select>
+                </div>
+              </div>
+              <div class="field"><label>垂直位置 (V)</label>
+                <el-input-number v-model="scopeDisplay.centerVolts[scopeDisplay.adjustChannel]"
+                  :min="-100" :max="100" :precision="3" :step="0.05" controls-position="right" />
+              </div>
+              <div class="scope-switches">
+                <label><span>网格</span><el-switch v-model="scopeDisplay.showGrid" size="small" /></label>
+                <label><span>暂停画面</span><el-switch v-model="scopeDisplay.held" size="small" /></label>
               </div>
             </section>
 
