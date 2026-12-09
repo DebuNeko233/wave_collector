@@ -46,3 +46,40 @@ assert.equal(raster.peak, 3)
 assert.equal(raster.seen.reduce((a,b)=>a+b,0), 4)
 assert.equal(raster.lo[12], -2)
 assert.equal(raster.hi[87], 3)
+
+
+// Square-wave regression: high and low plateaus must produce visible horizontal
+// strokes, while the transition bucket stays a vertical min/max envelope.
+const { projectPlateaus } = await import('../src/renderer/src/scopeDisplay.ts')
+const square = new ScopeHistory(4)
+square.ingest({
+  start_index: 0, frames: 1000, rate: 10000,
+  data: [[
+    [2,2.015], [2,2.015], [2,2.015],
+    [0,2.015], // measured switching edge: do not pretend it is a plateau
+    [0,0.015], [0,0.015], [0,0.015],
+    [2,2.015], [2,2.015], [0,2.015]
+  ]]
+}, [0])
+const field = { left: 0, right: 1000, rate: 10000, secondsPerDiv: .01 }
+const strokes = projectPlateaus(square.slices, 0, field, 1000, .025)
+assert.equal(strokes.length, 3)
+assert.deepEqual(strokes.map(s => [s.x0, s.x1]), [
+  [0,300], [400,700], [700,900]
+])
+assert.ok(strokes[0].volts > 2 && strokes[1].volts < .02)
+assert.ok(!strokes.some(s => s.x0 < 400 && s.x1 > 300),
+  'Do not join high level to low level across a switching transition')
+
+// Missing acquisition windows are not connected into fake horizontal lines.
+square.ingest({
+  start_index: 1200, frames: 100, rate: 10000,
+  data: [[[2,2],[2,2]]]
+}, [0])
+const acrossGap = projectPlateaus(square.slices, 0,
+  { left: 0, right: 1500, rate: 10000, secondsPerDiv: .015 }, 1500, .025)
+assert.ok(!acrossGap.some(s => s.x0 < 1200 && s.x1 > 1000),
+  'A missing NORMAL acquisition window must remain blank')
+assert.ok(acrossGap.some(s => s.x0 === 1200 && s.x1 === 1300),
+  'Following valid window should display its own flat level')
+console.log('PASS: measured square-wave horizontal plateaus, vertical edges and unbridged gaps')
