@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { InjectorConfig } from '../renderer/src/injectorCRT'
 
 export type Source = 'mock' | 'hantek'
 export type Unit = 'V' | 'mV'
@@ -11,6 +12,8 @@ export interface RecordingConfig {
   segmentMb: number
   unit: Unit
   names: string[]
+  /** Display-only CRT configuration; raw captured data are never TTL-filtered. */
+  injector?: InjectorConfig
 }
 export interface ExportConfig {
   input: string
@@ -35,6 +38,8 @@ export type AcqEvent = {
   data?: [number, number][][]
   /** Time-aligned preview samples (<=512 rows, enabled channels in ascending order). */
   aligned_samples?: number[][]
+  /** Analog TTL at integer sample_index + configured offset; null when unavailable. */
+  ttl_aligned?: Array<number | null>
   frames?: number
   files?: number
   output?: string

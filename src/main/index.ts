@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -19,6 +19,7 @@ type RecordingConfig = {
   segmentMb: number
   unit: 'V' | 'mV'
   names: string[]
+  injector?: { ttlChannel: number, ttlDelaySamples: number }
 }
 type ExportConfig = {
   input: string
@@ -140,11 +141,32 @@ app.whenReady().then(() => {
       '--segment-seconds', String(numeric(cfg.segmentSeconds, 1, 3600,'分段秒数')),
       '--segment-mb', String(numeric(cfg.segmentMb, 1, 4096,'分段大小')),
       '--unit', cfg.unit, '--names', names.join('|')]
+    if (cfg.injector) {
+      args.push('--display-ttl-channel', String(numeric(cfg.injector.ttlChannel, 0, 3, 'TTL 模拟通道')))
+      args.push('--display-ttl-delay', String(numeric(cfg.injector.ttlDelaySamples, -2048, 2048, 'TTL 样本偏移')))
+    }
     const child = spawn(exe, args, { cwd: path.dirname(exe), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     recorder = child
     recording = true
     event({ type: 'connecting' })
-    parseLines(child, event)
+    parseLines(child, payload => {
+      if (payload.type === 'started' && cfg.injector && typeof payload.folder === 'string') {
+        try {
+          // Sidecar is a snapshot of display-only settings; do not modify .zwraw.
+          writeFileSync(path.join(payload.folder, 'crt_display_settings.json'),
+            JSON.stringify({
+              format: 'nv6200a-crt-display-v1',
+              channel_clock: 'same HT6004BX ADC device; physical continuity unverified',
+              ttl_polarity_confirmed: ['active_high', 'active_low'].includes(
+                String((cfg.injector as { ttlMode?: string }).ttlMode)),
+              ...(cfg.injector as object)
+            }, null, 2), { encoding: 'utf8', flag: 'wx' })
+        } catch (error) {
+          event({ type: 'log', message: 'CRT 显示配置存档失败：' + String(error) })
+        }
+      }
+      event(payload)
+    })
     child.on('error', e => event({ type:'error', message: e.message }))
     child.on('close', code => {
       recording = false

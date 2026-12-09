@@ -32,6 +32,10 @@ try {
   const stop = logs.split('\n').map(s => { try { return JSON.parse(s) } catch { return null } }).find(x => x?.type === 'stopped')
   assert.ok(start?.folder && stop?.written > 0)
   assert.equal(stop.captured, stop.written)
+  for (const p of previewEvents) {
+    assert.equal(p.ttl_aligned.length, p.aligned_samples.length)
+    assert.ok(p.ttl_aligned.every(v => v === null), 'CH3 disabled: TTL must be unknown, not fake zero')
+  }
   const files = readdirSync(start.folder).filter(f => f.endsWith('.zwraw'))
   assert.ok(files.length >= 1)
   const samplePreview = previews[0]
@@ -58,5 +62,24 @@ try {
   assert.match(first, /sample_rate_hz,20000/)
   assert.match(first, /amplitude_unit,mV/)
   assert.match(first, /\n,,0,[\d.-]+,[\d.-]+/)
-  console.log('PASS: continuous mock recording, segmented native storage, metadata, XY-compatible CSV export')
+  // CH3 analog TTL: verify integer offset is applied before 512-point decimation.
+  const ttlLogs = run(['--mode','record','--source','mock','--rate','20000','--mask','7',
+    '--max-seconds','1','--segment-seconds','1','--segment-mb','1',
+    '--output',temp,'--unit','mV','--names','X|Y|TTLB|CH4',
+    '--display-ttl-channel','2','--display-ttl-delay','3'])
+  const ttlMessages = ttlLogs.split('\n').map(line => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean)
+  const ttlStarted = ttlMessages.find(x => x.type === 'started')
+  const ttlPreview = ttlMessages.find(x => x.type === 'preview' && x.ttl_aligned?.length)
+  assert.ok(ttlStarted?.folder && ttlPreview)
+  const ttlRaw = readFileSync(join(ttlStarted.folder,
+    readdirSync(ttlStarted.folder).find(f => f.endsWith('.zwraw'))))
+  const step = Math.ceil(ttlPreview.frames / 512)
+  for (let i = 0; i < Math.min(8, ttlPreview.ttl_aligned.length); i++) {
+    const index = ttlPreview.start_index + i * step + 3
+    const offset = 64 + index * 3 * 4 + 2 * 4
+    assert.ok(offset + 4 <= ttlRaw.length)
+    assert.ok(Math.abs(ttlRaw.readFloatLE(offset) - ttlPreview.ttl_aligned[i]) < 1e-6,
+      'TTL preview must use exact aligned raw ADC frame + calibrated delay')
+  }
+  console.log('PASS: mock recording, aligned XY/TTL integer-delay previews, raw storage, CSV export')
 } finally { rmSync(temp, { recursive: true, force: true }) }
