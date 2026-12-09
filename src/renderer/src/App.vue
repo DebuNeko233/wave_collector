@@ -10,7 +10,7 @@ import { supportedSampleRates, preferredSampleRate } from './sampleRates'
 import { InjectorCRT, injectorDefaults, type InjectorConfig } from './injectorCRT'
 import {
   ScopeHistory, defaultScopeDisplay, TIME_DIV_SECONDS, VOLTS_DIV,
-  scopeWindow, projectEnvelope, autoVoltsPerDiv, scopeY
+  scopeWindow, projectEnvelope, projectPlateaus, autoVoltsPerDiv, scopeY
 } from './scopeDisplay'
 
 type Channel = { id: number; enabled: boolean; name: string; color: string }
@@ -366,14 +366,28 @@ function drawScope() {
     ctx.strokeStyle = color
     ctx.globalAlpha = .92
     ctx.lineWidth = 1.2
+    // Draw both measured edge envelopes and real flat-level spans. The old
+    // min/max-only renderer made square-wave plateaus effectively invisible.
+    const flatTolerance = voltsDiv / pixelsDiv * 1.5
     ctx.beginPath()
     for (let x = 0; x < p.seen.length; ++x) {
-      if (!p.seen[x]) continue
+      if (!p.seen[x] || p.hi[x] - p.lo[x] <= flatTolerance) continue
       const pixelX = left + (x + .5) * gridWidth / plotColumns
       ctx.moveTo(pixelX, scopeY(p.lo[x], scopeDisplay.centerVolts[id], voltsDiv,
         center, pixelsDiv))
       ctx.lineTo(pixelX, scopeY(p.hi[x], scopeDisplay.centerVolts[id], voltsDiv,
         center, pixelsDiv))
+    }
+    ctx.stroke()
+    ctx.beginPath()
+    // Each horizontal segment belongs to a *measured* low-variation bin/run,
+    // clipped to its own acquisition interval. Missing data stays blank.
+    for (const segment of projectPlateaus(scopeHistory.slices, id, windowRange,
+      plotColumns, flatTolerance)) {
+      const y = scopeY(segment.volts, scopeDisplay.centerVolts[id],
+        voltsDiv, center, pixelsDiv)
+      ctx.moveTo(left + segment.x0 * gridWidth / plotColumns, y)
+      ctx.lineTo(left + segment.x1 * gridWidth / plotColumns, y)
     }
     ctx.stroke()
     ctx.restore()
