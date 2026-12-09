@@ -8,6 +8,7 @@ import {
 import type { AcqEvent, RecordingConfig, ExportConfig } from '../../preload/index'
 import { supportedSampleRates, preferredSampleRate } from './sampleRates'
 import { InjectorCRT, injectorDefaults, type InjectorConfig } from './injectorCRT'
+import type { CrtRunConfig, PointWindowConfig } from '../../shared/injectorConfig'
 import {
   ScopeHistory, defaultScopeDisplay, TIME_DIV_SECONDS, VOLTS_DIV,
   scopeWindow, projectEnvelope, projectPlateaus, projectPlateauEdges, autoVoltsPerDiv, scopeY,
@@ -34,32 +35,121 @@ const splitter = reactive<ExportConfig>({
 const page = ref<'capture' | 'splitter' | 'settings'>('capture')
 const scopeMode = ref<'overlay' | 'stack' | 'xy' | 'injector'>('overlay')
 const injector = reactive<InjectorConfig>({ ...injectorDefaults })
+const xyAppearance = reactive<InjectorConfig>({
+  ...injectorDefaults, ttlMode: 'unverified', debugCandidate: 'raw',
+  centerXV: 0, centerYV: 0, pixelsPerVX: 160, pixelsPerVY: 160,
+  brightness: 1.2, pointSizePx: 1, background: 'dark'
+})
+const xyWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 20000, windowSeconds: 2.5 })
+const injectorWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 100000, windowSeconds: 2.5 })
+const isPointMode = computed(() => scopeMode.value === 'xy' || scopeMode.value === 'injector')
+const activeAppearance = computed(() => scopeMode.value === 'injector' ? injector : xyAppearance)
+const activeWindow = computed(() => scopeMode.value === 'injector' ? injectorWindow : xyWindow)
+const pointHeld = ref(false)
+const cloudRequest = ref(0)
+const clearToken = ref(0)
+const retained = reactive({ points: 0, inView: 0, pixels: 0, seconds: 0, limited: false })
+const cloudBounds = ref<[number, number, number, number] | null>(null)
+const cloudHasData = ref(false)
+const needsReplay = ref(false)
+const lastReplayMode = ref<'xy' | 'injector'>('injector')
 const crt = new InjectorCRT()
 const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0, dropped: 0, saturated: 0 })
 let lastDisplayLossLog = 0
 const crtFullFrame = ref(false)
 const crtGeneration = ref(0)
-const crtGeometryKey = computed(() => JSON.stringify([
-  injector.xChannel, injector.yChannel, injector.ttlChannel, injector.ttlMode,
-  injector.debugCandidate, injector.ttlThresholdV, injector.ttlDelaySamples,
-  injector.centerXV, injector.centerYV, injector.pixelsPerVX, injector.pixelsPerVY,
-  injector.invertX, injector.invertY
-]))
+// The single native point-cloud worker follows the selected view. A request
+// ID rejects stale frames while geometry, gate or retention settings change.
+function cloudConfig(): CrtRunConfig {
+  const useInjector = scopeMode.value === 'injector' && ttlReady.value
+  const appearance = useInjector ? injector : xyAppearance
+  const retention = useInjector ? injectorWindow : xyWindow
+  return {
+    ...appearance, ...retention,
+    xChannel: useInjector ? injector.xChannel : xyX.value,
+    yChannel: useInjector ? injector.yChannel : xyY.value,
+    ttlMode: useInjector ? injector.ttlMode : 'unverified',
+    debugCandidate: useInjector ? injector.debugCandidate : 'raw',
+    rasterWidth: 800, rasterHeight: 500,
+    requestId: cloudRequest.value, clearToken: clearToken.value,
+    active: scopeMode.value === 'xy' || useInjector
+  }
+}
+const crtGeometryKey = computed(() => {
+  const c = cloudConfig()
+  return JSON.stringify([
+    c.active, c.xChannel, c.yChannel, c.ttlChannel, c.ttlMode, c.debugCandidate,
+    c.ttlThresholdV, c.ttlDelaySamples, c.centerXV, c.centerYV,
+    c.pixelsPerVX, c.pixelsPerVY, c.invertX, c.invertY,
+    c.windowMode, c.pointLimit, c.windowSeconds, c.clearToken
+  ])
+})
 const crtReconfiguring = ref(false)
 let crtChangeTimer: ReturnType<typeof setTimeout> | undefined
+function boundedCenter(v: number) { return Math.max(-100, Math.min(100, Number(v.toFixed(4)))) }
 function panCrt(dx: number, dy: number) {
-  const xsign = injector.invertX ? -1 : 1
-  const ysign = injector.invertY ? -1 : 1
-  injector.centerXV = Number((injector.centerXV - dx / (xsign * injector.pixelsPerVX)).toFixed(4))
-  injector.centerYV = Number((injector.centerYV + dy / (ysign * injector.pixelsPerVY)).toFixed(4))
+  if (pointHeld.value || replaying.value) return
+  const a = activeAppearance.value
+  a.centerXV = boundedCenter(a.centerXV - dx / ((a.invertX ? -1 : 1) * a.pixelsPerVX))
+  a.centerYV = boundedCenter(a.centerYV + dy / ((a.invertY ? -1 : 1) * a.pixelsPerVY))
 }
-function zoomCrt(factor: number) {
-  injector.pixelsPerVX = Math.min(2000, Math.max(1, Math.round(injector.pixelsPerVX * factor)))
-  injector.pixelsPerVY = Math.min(2000, Math.max(1, Math.round(injector.pixelsPerVY * factor)))
+function zoomCrt(factor: number, axis: 'both' | 'x' | 'y' = 'both') {
+  if (pointHeld.value || replaying.value) return
+  const a = activeAppearance.value
+  if (axis !== 'y') a.pixelsPerVX = Math.min(2000, Math.max(1, Math.round(a.pixelsPerVX * factor)))
+  if (axis !== 'x') a.pixelsPerVY = Math.min(2000, Math.max(1, Math.round(a.pixelsPerVY * factor)))
 }
 function resetCrtPosition() {
-  injector.centerXV = 0
-  injector.centerYV = 0
+  if (pointHeld.value || replaying.value) return
+  activeAppearance.value.centerXV = 0
+  activeAppearance.value.centerYV = 0
+}
+function autoPointFit() {
+  if (pointHeld.value || replaying.value) return
+  const b = cloudBounds.value
+  if (!b) { ElMessage.warning('暂无可适配的有效点'); return }
+  const a = activeAppearance.value
+  a.centerXV = boundedCenter((b[0] + b[1]) / 2)
+  a.centerYV = boundedCenter((b[2] + b[3]) / 2)
+  // Uniform one-shot fit; users can then adjust the two axes independently.
+  const scale = Math.min(720 / Math.max(1e-6, b[1] - b[0]), 450 / Math.max(1e-6, b[3] - b[2]))
+  a.pixelsPerVX = a.pixelsPerVY = Math.max(1, Math.min(2000, Math.floor(scale)))
+}
+function clearPointCloud() {
+  pointHeld.value = false
+  resetInjectorView()
+  clearToken.value = (clearToken.value + 1) % 2147483647
+  needsReplay.value = false
+}
+let dragPoint: { id: number, x: number, y: number, dx: number, dy: number } | null = null
+function pointDragStart(e: PointerEvent) {
+  if (!isPointMode.value || e.button !== 0 || pointHeld.value || replaying.value) return
+  const el = e.currentTarget as HTMLCanvasElement
+  el.setPointerCapture(e.pointerId)
+  dragPoint = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 }
+}
+function pointDragMove(e: PointerEvent) {
+  if (!dragPoint || e.pointerId !== dragPoint.id) return
+  dragPoint.dx = e.clientX - dragPoint.x
+  dragPoint.dy = e.clientY - dragPoint.y
+  // Apply a single native reprojection on release, not on every mousemove.
+}
+function pointDragEnd(e: PointerEvent) {
+  if (!dragPoint || e.pointerId !== dragPoint.id) return
+  const drag = dragPoint; dragPoint = null
+  const el = e.currentTarget as HTMLCanvasElement
+  if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId)
+  const rect = el.getBoundingClientRect()
+  const scale = Math.min(rect.width / 800, rect.height / 500) || 1
+  if (Math.abs(drag.dx) + Math.abs(drag.dy) > 2) panCrt(drag.dx / scale, drag.dy / scale)
+}
+function pointDragCancel() { dragPoint = null }
+function onPointWheel(e: WheelEvent) {
+  if (!isPointMode.value) { onScopeWheel(e); return }
+  e.preventDefault()
+  const d = e.deltaY || e.deltaX
+  if (!d) return
+  zoomCrt(d < 0 ? 1.15 : 1 / 1.15, e.shiftKey ? 'x' : e.ctrlKey ? 'y' : 'both')
 }
 const ttlReady = computed(() => {
   const ids = [injector.xChannel, injector.yChannel, injector.ttlChannel]
@@ -76,6 +166,10 @@ const ttlStatusText = computed(() => {
 })
 function resetInjectorView() {
   crt.reset()
+  retained.points = retained.inView = retained.pixels = retained.seconds = 0
+  retained.limited = false
+  cloudBounds.value = null
+  cloudHasData.value = false
   crtCounts.visible = crtCounts.hidden = crtCounts.unknown = crtCounts.outOfRange = crtCounts.dropped = crtCounts.saturated = 0
   scheduleDraw()
 }
@@ -89,18 +183,6 @@ function syncInjectorStats() {
 }
 const xyX = ref(0)
 const xyY = ref(1)
-// Non-reactive, fixed-size XY point ring: bounded CPU and memory regardless of recording length.
-const XY_MAX_POINTS = 4096
-const XY_MAX_BATCH = 512
-const xyRing = new Float32Array(XY_MAX_POINTS * 2)
-let xyHead = 0
-let xyCount = 0
-const xyDisplayCount = ref(0)
-function clearXY() {
-  xyHead = 0
-  xyCount = 0
-  xyDisplayCount.value = 0
-}
 const showLog = ref(false)
 const bridgeReady = ref(false)
 const nativeAvailable = ref(false)
@@ -145,6 +227,7 @@ const voltageDivOptions = VOLTS_DIV.map(value => ({
     Number((value * 1000).toFixed(3)) + ' mV/格' : value + ' V/格')
 }))
 function autoScope() {
+  if (isPointMode.value) { autoPointFit(); return }
   scopeDisplay.secondsPerDiv = 0
   scopeDisplay.horizontalShiftDiv = 0
   for (let id = 0; id < 4; id++) {
@@ -168,7 +251,7 @@ function onScopeWheel(event: WheelEvent) {
   }
 }
 function onScopeKeydown(event: KeyboardEvent) {
-  if (page.value !== 'capture' || scopeMode.value === 'injector' ||
+  if (page.value !== 'capture' ||
       event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
   const target = event.target
   if (target instanceof HTMLElement &&
@@ -176,7 +259,8 @@ function onScopeKeydown(event: KeyboardEvent) {
         'input, textarea, select, button, [role="combobox"], [role="slider"]'))) return
   if (event.code === 'Space') {
     event.preventDefault()
-    scopeDisplay.held = !scopeDisplay.held
+    if (isPointMode.value) pointHeld.value = !pointHeld.value
+    else scopeDisplay.held = !scopeDisplay.held
   } else if (event.code === 'KeyA') autoScope()
   else if (event.code === 'KeyG') scopeDisplay.showGrid = !scopeDisplay.showGrid
 }
@@ -191,71 +275,6 @@ let resizeObserver: ResizeObserver | undefined
 let framePending = false
 const scopeCanvas = ref<HTMLCanvasElement | null>(null)
 const scopeViewport = ref<HTMLDivElement | null>(null)
-function acceptAlignedSamples(samples: number[][] | undefined) {
-  if (scopeMode.value !== 'xy' || !Array.isArray(samples) || samples.length > XY_MAX_BATCH) return
-  const xIndex = previewChannels.indexOf(xyX.value)
-  const yIndex = previewChannels.indexOf(xyY.value)
-  if (xIndex < 0 || yIndex < 0 || xIndex === yIndex) return
-  for (const sample of samples) {
-    if (!Array.isArray(sample) || sample.length !== previewChannels.length) continue
-    const x = sample[xIndex], y = sample[yIndex]
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
-    const position = xyHead * 2
-    xyRing[position] = x
-    xyRing[position + 1] = y
-    xyHead = (xyHead + 1) % XY_MAX_POINTS
-    xyCount = Math.min(xyCount + 1, XY_MAX_POINTS)
-  }
-  xyDisplayCount.value = xyCount
-}
-function drawXY(ctx: CanvasRenderingContext2D, left: number, right: number, top: number, bottom: number) {
-  const cx = (left + right) / 2, cy = (top + bottom) / 2
-  const width = right - left, height = bottom - top
-  ctx.fillStyle = '#91a9bb'
-  ctx.font = '11px Consolas, Menlo, monospace'
-  ctx.textAlign = 'left'
-  ctx.fillText(`Y · ${channels[xyY.value]?.name ?? 'Y'}`, left + 9, top + 15)
-  ctx.textAlign = 'right'
-  ctx.fillText(`X · ${channels[xyX.value]?.name ?? 'X'}`, right - 8, bottom - 10)
-  ctx.textAlign = 'left'
-  if (xyX.value === xyY.value || !xyCount) {
-    ctx.textAlign = 'center'
-    ctx.font = '13px "Microsoft YaHei UI", system-ui, sans-serif'
-    ctx.fillText(xyX.value === xyY.value ? '请选择两个不同通道' : '等待同步 XY 数据', cx, cy - 14)
-    ctx.textAlign = 'left'
-    return
-  }
-  const first = (xyHead + XY_MAX_POINTS - xyCount) % XY_MAX_POINTS
-  let peak = .0005
-  for (let i = 0; i < xyCount; ++i) {
-    const p = ((first + i) % XY_MAX_POINTS) * 2
-    peak = Math.max(peak,
-      Math.abs(xyRing[p] - scopeDisplay.centerVolts[xyX.value]),
-      Math.abs(xyRing[p + 1] - scopeDisplay.centerVolts[xyY.value]))
-  }
-  const autoScale = Math.min(width, height) * .44 / peak
-  const divX = scopeDisplay.voltsPerDiv[xyX.value]
-  const divY = scopeDisplay.voltsPerDiv[xyY.value]
-  const scaleX = divX > 0 ? width / (10 * divX) : autoScale
-  const scaleY = divY > 0 ? height / (8 * divY) : autoScale
-  ctx.strokeStyle = 'rgba(112,159,189,.34)'
-  ctx.lineWidth = 1
-  ctx.beginPath()
-  ctx.moveTo(left, cy + .5); ctx.lineTo(right, cy + .5)
-  ctx.moveTo(cx + .5, top); ctx.lineTo(cx + .5, bottom)
-  ctx.stroke()
-  ctx.save()
-  ctx.beginPath(); ctx.rect(left, top, width, height); ctx.clip()
-  ctx.fillStyle = '#6ceac6'; ctx.globalAlpha = .68
-  for (let i = 0; i < xyCount; ++i) {
-    const p = ((first + i) % XY_MAX_POINTS) * 2
-    ctx.fillRect(
-      cx + (xyRing[p] - scopeDisplay.centerVolts[xyX.value]) * scaleX - .8,
-      cy - (xyRing[p + 1] - scopeDisplay.centerVolts[xyY.value]) * scaleY - .8,
-      1.6, 1.6)
-  }
-  ctx.restore()
-}
 
 function formatRate(rate: number): string {
   if (rate >= 1e9) return `${Number((rate / 1e9).toFixed(3))} GSa/s`
@@ -305,14 +324,23 @@ function drawScope() {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  if (scopeMode.value === 'injector') {
-    crt.paint(ctx, width, height, injector)
-    syncInjectorStats()
+  if (isPointMode.value) {
+    const a = activeAppearance.value
+    ctx.fillStyle = a.background === 'white' ? '#ffffff' : '#070d0f'
+    ctx.fillRect(0, 0, width, height)
+    crt.paint(ctx, width, height, a)
     ctx.textAlign = 'left'
     ctx.font = '12px "Microsoft YaHei UI", system-ui, sans-serif'
-    ctx.fillStyle = injector.background === 'dark' ? '#ffbe87' : '#985013'
-    if (injector.ttlMode === 'unverified' || injector.ttlMode === 'sync_pulse' || !ttlReady.value)
+    ctx.fillStyle = a.background === 'dark' ? '#ffbe87' : '#985013'
+    if (scopeMode.value === 'injector' &&
+        (injector.ttlMode === 'unverified' || injector.ttlMode === 'sync_pulse' || !ttlReady.value))
       ctx.fillText(ttlStatusText.value, 16, 23)
+    else if (!cloudHasData.value) {
+      ctx.textAlign = 'center'
+      ctx.fillStyle = a.background === 'dark' ? '#91a9bb' : '#506070'
+      ctx.fillText('等待有效同步点', width / 2, height / 2)
+      ctx.textAlign = 'left'
+    }
     return
   }
   ctx.fillStyle = '#0a101a'
@@ -334,10 +362,6 @@ function drawScope() {
   }
   ctx.fillStyle = '#60748b'
   ctx.font = '11px Consolas, Menlo, monospace'
-  if (scopeMode.value === 'xy') {
-    drawXY(ctx, left, right, top, bottom)
-    return
-  }
   const newest = scopeHistory.latest
   const windowRange = scopeWindow(newest, scopeDisplay.secondsPerDiv,
     scopeDisplay.horizontalShiftDiv)
@@ -462,9 +486,8 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       preview.value = []
       previewFrameCount.value = 0
       clearScope()
-      clearXY()
       resetInjectorView()
-      if (!event.ttl_present) log('回放文件缺少所选 TTL 通道：不绘制可信轨迹', 'warn')
+      if (scopeMode.value === 'injector' && !event.ttl_present) log('回放文件缺少所选 TTL 通道：不绘制可信轨迹', 'warn')
       log('正在回放已保存的 ' + (event.source || '') + ' 波形')
       break
     case 'replay_done':
@@ -480,7 +503,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       crtReconfiguring.value = false
       sessionPath.value = event.folder || ''
       clearScope()
-      clearXY()
+      resetInjectorView()
       actualRate.value = event.rate || 0
       log(displayOnly.value ? '仅显示已启动 · 不保存文件' : `采集开始 · ${sessionPath.value}`)
       break
@@ -494,18 +517,26 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       elapsed.value = event.elapsed_s || 0
       break
     case 'crt_reconfigured':
+      if ((event.request_id ?? 0) !== cloudRequest.value) break
       crtGeneration.value = event.generation ?? (crtGeneration.value + 1)
       crtReconfiguring.value = false
-      crt.reset()
-      syncInjectorStats()
-      scheduleDraw()
+      resetInjectorView()
       break
     case 'crt_density':
-      if (crtReconfiguring.value || (event.generation ?? 0) !== crtGeneration.value) break
-      if (event.data_base64 && crt.ingestDensity({
-        ...event, data: event.data_base64
-      }, injector)) {
+      if (!isPointMode.value || pointHeld.value || crtReconfiguring.value ||
+          (event.request_id ?? 0) !== cloudRequest.value ||
+          (event.generation ?? 0) !== crtGeneration.value) break
+      if (typeof event.data_base64 === 'string' && event.window_mode &&
+          crt.ingestDensity({ ...event, data: event.data_base64 }, activeAppearance.value)) {
         syncInjectorStats()
+        retained.points = event.retained_points ?? 0
+        retained.inView = event.in_view_points ?? 0
+        retained.pixels = event.occupied_pixels ?? 0
+        retained.seconds = event.coverage_s ?? 0
+        retained.limited = event.count_limited === true
+        cloudBounds.value = event.bounds ?? null
+        cloudHasData.value = true
+        needsReplay.value = false
         scheduleDraw()
         if (crtCounts.dropped - lastDisplayLossLog >= 8192) {
           lastDisplayLossLog = crtCounts.dropped
@@ -525,11 +556,6 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
           scopePacketCount.value = scopeHistory.slices.length
           scopeHasGaps.value = scopeHistory.hasGaps
         }
-        acceptAlignedSamples(event.aligned_samples)
-      }
-      if (scopeMode.value === 'injector' && !crtFullFrame.value) {
-        crt.ingest(event.aligned_samples, event.ttl_aligned, previewChannels, injector)
-        syncInjectorStats()
       }
       scheduleDraw()
       break
@@ -565,31 +591,46 @@ watch(scopeDisplay, () => {
 // Geometry/TTL changes invalidate old pixel locations. Presentation-only
 // brightness, persistence, size and background never clear existing points.
 watch(crtGeometryKey, () => {
-  resetInjectorView()
   if (live.value && crtFullFrame.value) {
+    cloudRequest.value = (cloudRequest.value + 1) % 2147483647
     crtReconfiguring.value = true
     if (crtChangeTimer) clearTimeout(crtChangeTimer)
     crtChangeTimer = setTimeout(() => {
-      const settings = { ...injector, rasterWidth: 800, rasterHeight: 500 }
+      if (!live.value) return
+      const settings = cloudConfig()
       void window.acquisition.updateCrt(settings).catch(error => {
         crtReconfiguring.value = false
         log('显示标定更新失败：' + String(error), 'error')
       })
-    }, 180)
+    }, 120)
+  } else if (!replaying.value && isPointMode.value && lastReplayPath.value && cloudHasData.value) {
+    needsReplay.value = true
   }
 })
+watch(scopeMode, () => {
+  pointHeld.value = false
+  resetInjectorView()
+  if (isPointMode.value && !live.value && lastReplayPath.value) needsReplay.value = true
+})
+watch([xyAppearance, xyWindow, injectorWindow], () => {
+  try {
+    localStorage.setItem('wave-collector-point-settings', JSON.stringify({
+      xyAppearance, xyWindow, injectorWindow
+    }))
+  } catch { /* local settings storage unavailable */ }
+  scheduleDraw()
+}, { deep: true })
 watch(injector, () => {
   try { localStorage.setItem('wave-collector-injector-settings', JSON.stringify(injector)) }
   catch { /* Settings storage may be unavailable */ }
   scheduleDraw()
 }, { deep: true })
-watch([xyX, xyY], () => { clearXY(); scheduleDraw() })
+watch([xyX, xyY], () => { if (isPointMode.value) scheduleDraw() })
 watch(selectedMask, () => {
   const ids = selected.value.map(ch => ch.id)
   if (!ids.includes(xyX.value)) xyX.value = ids[0] ?? 0
   if (!ids.includes(xyY.value) || xyY.value === xyX.value)
     xyY.value = ids.find(id => id !== xyX.value) ?? xyX.value
-  clearXY()
   clearScope()
   if (!ids.includes(scopeDisplay.adjustChannel))
     scopeDisplay.adjustChannel = ids[0] ?? 0
@@ -604,6 +645,34 @@ watch(page, async () => {
 
 let crtTimer: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
+  try {
+    const raw = localStorage.getItem('wave-collector-point-settings')
+    if (raw) {
+      const stored = JSON.parse(raw)
+      const readWindow = (target: PointWindowConfig, input: Partial<PointWindowConfig> | undefined) => {
+        if (!input) return
+        if (input.windowMode && ['count','time','phosphor'].includes(input.windowMode))
+          target.windowMode = input.windowMode
+        if (Number.isInteger(input.pointLimit) && input.pointLimit! >= 1000 && input.pointLimit! <= 1000000)
+          target.pointLimit = input.pointLimit!
+        if (Number.isFinite(input.windowSeconds) && input.windowSeconds! >= .001 && input.windowSeconds! <= 60)
+          target.windowSeconds = input.windowSeconds!
+      }
+      readWindow(xyWindow, stored.xyWindow)
+      readWindow(injectorWindow, stored.injectorWindow)
+      if (stored.xyAppearance) {
+        for (const key of ['centerXV','centerYV','pixelsPerVX','pixelsPerVY',
+          'brightness','pointSizePx','persistenceSeconds'] as const) {
+          const v = stored.xyAppearance[key]
+          if (Number.isFinite(v)) Object.assign(xyAppearance, { [key]: v })
+        }
+        if (['dark','white'].includes(stored.xyAppearance.background))
+          xyAppearance.background = stored.xyAppearance.background
+        xyAppearance.invertX = stored.xyAppearance.invertX === true
+        xyAppearance.invertY = stored.xyAppearance.invertY === true
+      }
+    }
+  } catch { /* Invalid saved point cloud settings */ }
   try {
     const raw = localStorage.getItem('wave-collector-scope-settings')
     if (raw) {
@@ -636,7 +705,7 @@ onMounted(async () => {
     }
   } catch { /* ignore invalid saved CRT settings */ }
   crtTimer = setInterval(() => {
-    if (page.value === 'capture' && scopeMode.value === 'injector') scheduleDraw()
+    if (page.value === 'capture' && isPointMode.value && !pointHeld.value && crtReconfiguring.value) scheduleDraw()
   }, 80) // bounded 12.5 fps phosphor decay
   const saved = localStorage.getItem('wave-collector-ui')
   if (saved) {
@@ -706,8 +775,11 @@ async function beginRecord(save = true) {
   form.names = channels.map(c => c.name.trim())
   previewChannels = selected.value.map(c => c.id)
   preview.value = []; previewFrameCount.value = 0
-  clearXY()
   clearScope()
+  pointHeld.value = false
+  needsReplay.value = false
+  cloudRequest.value = 0
+  clearToken.value = 0
   scopeDisplay.held = false
   resetInjectorView()
   captured.value = 0; written.value = 0; pending.value = 0; elapsed.value = 0
@@ -716,7 +788,11 @@ async function beginRecord(save = true) {
   scheduleDraw()
   try {
     localStorage.setItem('wave-collector-ui', JSON.stringify({ names: form.names, output: form.output }))
-    const cfg = { ...form, names: [...form.names], injector: { ...injector, rasterWidth: 800, rasterHeight: 500 } }
+    const cfg = {
+      ...form, names: [...form.names],
+      injector: { ...injector, ...injectorWindow, rasterWidth: 800, rasterHeight: 500 },
+      cloud: selected.value.length >= 2 ? cloudConfig() : undefined
+    }
     if (save) await window.acquisition.record(cfg)
     else await window.acquisition.display(cfg)
     live.value = true
@@ -728,20 +804,30 @@ async function replayExisting() {
   const input = await window.acquisition.chooseReplay()
   if (!input) return
   lastReplayPath.value = input
+  lastReplayMode.value = scopeMode.value === 'xy' ? 'xy' : 'injector'
   await rebuildReplay(input)
 }
 async function rebuildReplay(input = lastReplayPath.value) {
   if (!input || live.value || replaying.value) return
-  scopeMode.value = 'injector'
+  scopeMode.value = lastReplayMode.value
   page.value = 'capture'
   replaying.value = true
+  pointHeld.value = false
+  cloudRequest.value = 0
+  clearToken.value = 0
+  needsReplay.value = false
   crtFullFrame.value = false
   crtGeneration.value = 0
   crtReconfiguring.value = false
+  resetInjectorView()
+  const cfg: CrtRunConfig = lastReplayMode.value === 'injector'
+    ? { ...injector, ...injectorWindow, rasterWidth: 800, rasterHeight: 500 }
+    : { ...xyAppearance, ...xyWindow, xChannel: xyX.value, yChannel: xyY.value,
+        ttlMode: 'unverified', debugCandidate: 'raw', rasterWidth: 800, rasterHeight: 500 }
   try {
     await window.acquisition.replay({
       input, ttlChannel: injector.ttlChannel, ttlDelaySamples: injector.ttlDelaySamples,
-      injector: { ...injector, rasterWidth: 800, rasterHeight: 500 }
+      injector: cfg
     })
   } catch (e) { log(String(e), 'error'); ElMessage.error(String(e)) }
   finally { replaying.value = false }
