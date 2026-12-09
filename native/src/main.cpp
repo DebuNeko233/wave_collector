@@ -422,6 +422,7 @@ static int record(const Args& args) {
     std::unique_ptr<BlockQueue> crtQueue;
     std::thread crtWorker;
     std::atomic<uint64_t> crtDropped{0};
+    std::atomic<std::uint64_t> crtResetDiscarded{0};
     CrtLiveControl crtLive;
     crtLive.config = crtConfig;
     if (crtConfig.enabled) {
@@ -450,7 +451,9 @@ static int record(const Args& args) {
                              std::to_string(generation) + "}");
                     }
                     if (next.crtGeneration != generation) {
-                        crtDropped.fetch_add(next.frames);
+                        // Old mapped frames are deliberately discarded on a user
+                        // calibration change, not a renderer overload.
+                        crtResetDiscarded.fetch_add(next.frames);
                         continue;
                     }
                     density->add(next);
@@ -468,6 +471,7 @@ static int record(const Args& args) {
                           << ",\"pending_blocks\":" << queue.size()
                           << ",\"display_pending_blocks\":" << crtQueue->size()
                           << ",\"display_dropped_frames\":" << crtDropped.load()
+                          << ",\"display_reset_frames\":" << crtResetDiscarded.load()
                           << ",\"disk_free_bytes\":" << diskAvailable.load()
                           << ",\"elapsed_s\":" << std::fixed << std::setprecision(2)
                           << std::chrono::duration<double>(now - started).count() << '}';
