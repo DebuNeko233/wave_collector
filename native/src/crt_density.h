@@ -14,6 +14,7 @@
 
 struct CrtConfig {
     bool enabled = false;
+    bool active = true;
     int xChannel = 0, yChannel = 1, ttlChannel = 2;
     int delay = 0; // Analog TTL sample index = XY sample index + delay.
     double threshold = 0, centerX = 0, centerY = 0, pxX = 160, pxY = 160;
@@ -44,6 +45,7 @@ static CrtConfig crtConfiguration(const Args& a) {
     CrtConfig c;
     c.enabled = a.get("--crt-enabled", "0") == "1";
     if (!c.enabled) return c;
+    c.active = a.integer("--crt-active", 1, 0, 1) != 0;
     c.xChannel = static_cast<int>(a.integer("--crt-x", 0, 0, 3));
     c.yChannel = static_cast<int>(a.integer("--crt-y", 1, 0, 3));
     c.ttlChannel = static_cast<int>(a.integer("--crt-ttl", 2, 0, 3));
@@ -121,6 +123,9 @@ class CrtDensity {
     std::uint64_t latestSample_ = 0;
     double rate_ = 1.0;
     bool cappedByCount_ = false;
+    Clock::time_point lastBounds_ {};
+    std::array<double, 4> bounds_{};
+    bool haveBounds_ = false;
     bool rolling() const { return c_.window != "legacy"; }
     const Point& oldest() const { return ring_[head_]; }
     std::uint32_t pixel(float x, float y) const {
@@ -204,6 +209,8 @@ public:
         }
         cappedByCount_ = false;
         expire(latestSample_);
+        lastBounds_ = {};
+        haveBounds_ = false;
         return true;
     }
     void dropped(std::uint64_t frames) { dropped_ = frames; }
@@ -296,6 +303,21 @@ public:
             }
         }
         const double span = size_ ? (double(latestSample_ - oldest().sample) + 1.0) / rate_ : 0.0;
+        // Retained sample bounds are refreshed at most once per second for a
+        // deliberate one-shot fit, never used for moving auto-normalization.
+        const auto now = Clock::now();
+        if (!size_) haveBounds_ = false;
+        else if (final || !haveBounds_ || now - lastBounds_ >= std::chrono::seconds(1)) {
+            bounds_ = {oldest().x, oldest().x, oldest().y, oldest().y};
+            for (std::size_t i = 0; i < size_; ++i) {
+                const auto& p = ring_[(head_ + i) % MaxPoints];
+                bounds_[0] = std::min(bounds_[0], double(p.x));
+                bounds_[1] = std::max(bounds_[1], double(p.x));
+                bounds_[2] = std::min(bounds_[2], double(p.y));
+                bounds_[3] = std::max(bounds_[3], double(p.y));
+            }
+            haveBounds_ = true; lastBounds_ = now;
+        }
         // Instantaneous snapshot, not additive: the renderer must replace its grid.
         std::ostringstream o;
         o << "{\"type\":\"crt_density\",\"generation\":" << generation
@@ -314,8 +336,10 @@ public:
           << ",\"processed\":" << input_ << ",\"visible\":" << visible_
           << ",\"blanked\":" << hidden_ << ",\"unknown\":" << unknown_
           << ",\"invalid\":" << invalid_ << ",\"out_of_range\":" << outside_
-          << ",\"saturated_hits\":0,\"display_dropped_frames\":" << dropped_
-          << ",\"final\":" << (final ? "true" : "false") << '}';
+          << ",\"saturated_hits\":0,\"display_dropped_frames\":" << dropped_;
+        if (haveBounds_) o << ",\"bounds\":[" << bounds_[0] << ',' << bounds_[1] << ','
+                           << bounds_[2] << ',' << bounds_[3] << ']';
+        o << ",\"final\":" << (final ? "true" : "false") << '}';
         return o.str();
     }
     std::string packet(bool final = false, std::uint64_t generation = 0) {

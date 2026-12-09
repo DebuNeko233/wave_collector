@@ -3,7 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { InjectorConfig } from '../shared/injectorConfig'
+import type { CrtRunConfig } from '../shared/injectorConfig'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 let window: BrowserWindow | null = null
@@ -21,7 +21,8 @@ type RecordingConfig = {
   segmentMb: number
   unit: 'V' | 'mV'
   names: string[]
-  injector?: InjectorConfig & { rasterWidth?: number, rasterHeight?: number }
+  injector?: CrtRunConfig
+  cloud?: CrtRunConfig
 }
 type ExportConfig = {
   input: string
@@ -32,7 +33,6 @@ type ExportConfig = {
   pointsPerFile: number
   unit: 'V' | 'mV'
 }
-type CrtRunConfig = InjectorConfig & { rasterWidth?: number, rasterHeight?: number }
 function crtFlags(cfg: CrtRunConfig): string[] {
   const gate = cfg.ttlMode === 'active_high' ? 'high' :
     cfg.ttlMode === 'active_low' ? 'low' :
@@ -45,6 +45,9 @@ function crtFlags(cfg: CrtRunConfig): string[] {
       throw new Error(key + ' 参数不合法')
     return String(v)
   }
+  const mode = cfg.windowMode ?? 'legacy'
+  if (!['legacy','count','time','phosphor'].includes(mode))
+    throw new Error('无效的点云保留方式')
   return ['--crt-enabled', '1',
     '--crt-x', String(numeric(cfg.xChannel, 0, 3, 'CRT X')),
     '--crt-y', String(numeric(cfg.yChannel, 0, 3, 'CRT Y')),
@@ -59,7 +62,13 @@ function crtFlags(cfg: CrtRunConfig): string[] {
     '--crt-px-y', finite(cfg.pixelsPerVY, 1, 2000, 'Y 比例'),
     '--crt-invert-x', cfg.invertX ? '1' : '0',
     '--crt-invert-y', cfg.invertY ? '1' : '0',
-    '--crt-gate', gate]
+    '--crt-gate', gate,
+    '--crt-window', mode,
+    '--crt-points', String(numeric(cfg.pointLimit ?? 100000, 1000, 1000000, '点数上限')),
+    '--crt-seconds', finite(cfg.windowSeconds ?? 2.5, .001, 60, '保留时间'),
+    '--crt-clear', String(numeric(cfg.clearToken ?? 0, 0, 2147483647, '清屏序号')),
+    '--crt-request', String(numeric(cfg.requestId ?? 0, 0, 2147483647, '显示请求序号')),
+    '--crt-active', cfg.active === false ? '0' : '1']
 }
 const nativePath = (): string => {
   const filename = process.platform === 'win32' ? 'zw_acq.exe' : 'zw_acq'
@@ -186,9 +195,14 @@ app.whenReady().then(() => {
     if (cfg.injector) {
       args.push('--display-ttl-channel', String(numeric(cfg.injector.ttlChannel, 0, 3, 'TTL 模拟通道')))
       args.push('--display-ttl-delay', String(numeric(cfg.injector.ttlDelaySamples, -2048, 2048, 'TTL 样本偏移')))
-      const ids = [cfg.injector.xChannel, cfg.injector.yChannel, cfg.injector.ttlChannel]
-      if (new Set(ids).size === 3 && ids.every(id => (cfg.mask & (1 << id)) !== 0))
-        args.push(...crtFlags(cfg.injector))
+    }
+    const cloud = cfg.cloud ?? cfg.injector
+    if (cloud) {
+      const raw = cloud.ttlMode === 'unverified' && cloud.debugCandidate === 'raw'
+      const ids = raw ? [cloud.xChannel, cloud.yChannel] :
+        [cloud.xChannel, cloud.yChannel, cloud.ttlChannel]
+      if (new Set(ids).size === ids.length && ids.every(id => (cfg.mask & (1 << id)) !== 0))
+        args.push(...crtFlags(cloud))
     }
     const child = spawn(exe, args, { cwd: path.dirname(exe), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     recorder = child

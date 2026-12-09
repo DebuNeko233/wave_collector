@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { InjectorConfig } from '../shared/injectorConfig'
+import type { CrtRunConfig, PointWindowMode } from '../shared/injectorConfig'
 
 export type Source = 'mock' | 'hantek'
 export type Unit = 'V' | 'mV'
@@ -13,7 +13,8 @@ export interface RecordingConfig {
   unit: Unit
   names: string[]
   /** Display-only CRT configuration; raw captured data are never TTL-filtered. */
-  injector?: InjectorConfig & { rasterWidth?: number, rasterHeight?: number }
+  injector?: CrtRunConfig
+  cloud?: CrtRunConfig
 }
 export interface ExportConfig {
   input: string
@@ -39,7 +40,18 @@ export type AcqEvent = {
   disk_free_bytes?: number
   width?: number
   height?: number
-  encoding?: 'dense_u16' | 'sparse_u32_u16'
+  encoding?: 'dense_u16' | 'sparse_u32_u16' | 'dense_u32' | 'sparse_u32_u32' | 'dense_u32_age8' | 'sparse_u32_u32_age8'
+  request_id?: number
+  window_mode?: PointWindowMode
+  window_seconds?: number
+  retained_points?: number
+  in_view_points?: number
+  occupied_pixels?: number
+  peak_hits?: number
+  point_limit?: number
+  coverage_s?: number
+  count_limited?: boolean
+  bounds?: [number, number, number, number]
   /** Base64 raw uint16 spatial density increments (bounded 960 x 640). */
   data_base64?: string
   processed?: number
@@ -79,11 +91,11 @@ const api = {
   record: (cfg: RecordingConfig): Promise<{ started: boolean }> => ipcRenderer.invoke('acq:record', cfg),
   display: (cfg: RecordingConfig): Promise<{ started: boolean }> => ipcRenderer.invoke('acq:display', cfg),
   stop: (): Promise<{ stopped: boolean }> => ipcRenderer.invoke('acq:stop'),
-  updateCrt: (cfg: InjectorConfig & { rasterWidth?: number, rasterHeight?: number }):
+  updateCrt: (cfg: CrtRunConfig):
     Promise<{ updated: boolean }> => ipcRenderer.invoke('acq:crt-update', cfg),
   exportCsv: (cfg: ExportConfig): Promise<{ type: string, files?: number, frames?: number, output?: string }> => ipcRenderer.invoke('acq:export', cfg),
   replay: (cfg: { input: string, ttlChannel: number, ttlDelaySamples: number,
-    injector?: InjectorConfig & { rasterWidth?: number, rasterHeight?: number } }): Promise<{ complete: boolean }> =>
+    injector?: CrtRunConfig }): Promise<{ complete: boolean }> =>
     ipcRenderer.invoke('acq:replay', cfg),
   onEvent: (callback: (event: AcqEvent) => void): (() => void) => {
     const listener = (_: Electron.IpcRendererEvent, event: AcqEvent) => callback(event)

@@ -20,3 +20,17 @@ export interface InjectorConfig {
   brightness: number
   background: CtrBackground
 }
+
+export type PointWindowMode = 'count' | 'time' | 'phosphor'
+export interface PointWindowConfig {
+  windowMode: PointWindowMode
+  pointLimit: number
+  windowSeconds: number
+}
+export type CrtRunConfig = InjectorConfig & Partial<PointWindowConfig> & {
+  rasterWidth?: number
+  rasterHeight?: number
+  clearToken?: number
+  requestId?: number
+  active?: boolean
+}
