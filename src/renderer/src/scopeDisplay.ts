@@ -134,3 +134,50 @@ export function projectEnvelope(slices: readonly TimeSlice[], channel: number,
   }
   return { lo, hi, seen, peak, covered }
 }
+
+
+/**
+ * Horizontal portions of the observed waveform, derived only from genuine
+ * per-bucket min/max values. A bucket is a plateau when its voltage excursion
+ * is within one screen-pixel tolerance (e.g. ADC quantization noise).
+ *
+ * Every segment is clipped to its own recorded bucket interval. No segment
+ * is extended into another bucket or across an unobserved acquisition gap.
+ * x0 and x1 are coordinates in the requested pixel-column viewport.
+ */
+export interface ScopePlateau {
+  x0: number
+  x1: number
+  volts: number
+}
+export function projectPlateaus(slices: readonly TimeSlice[], channel: number,
+                                view: ScopeWindow, columns: number,
+                                flatToleranceVolts: number): ScopePlateau[] {
+  const count = Math.max(1, Math.min(4096, Math.floor(columns)))
+  const span = view.right - view.left
+  if (!(span > 0) || !Number.isFinite(flatToleranceVolts) ||
+      flatToleranceVolts < 0) return []
+  const segments: ScopePlateau[] = []
+  for (const slice of slices) {
+    if (slice.rate !== view.rate || slice.start >= view.right ||
+        slice.start + slice.frames <= view.left) continue
+    const channelIndex = slice.channels.indexOf(channel)
+    if (channelIndex === -1) continue
+    const bins = slice.data[channelIndex]
+    for (let b = 0; b < bins.length; b++) {
+      const [low, high] = bins[b]
+      if (high - low > flatToleranceVolts) continue
+      // Match the integer boundaries used in C++'s preview() binning.
+      const sampleStart = slice.start + Math.floor(b * slice.frames / bins.length)
+      const sampleEnd = slice.start + Math.max(
+        Math.floor(b * slice.frames / bins.length) + 1,
+        Math.floor((b + 1) * slice.frames / bins.length))
+      if (sampleEnd <= view.left || sampleStart >= view.right) continue
+      const x0 = Math.max(0, (Math.max(sampleStart, view.left) - view.left) / span * count)
+      const x1 = Math.min(count, (Math.min(sampleEnd, view.right) - view.left) / span * count)
+      if (x1 <= x0) continue
+      segments.push({ x0, x1, volts: (low + high) / 2 })
+    }
+  }
+  return segments
+}
