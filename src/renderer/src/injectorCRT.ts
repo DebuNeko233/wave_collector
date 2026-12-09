@@ -87,7 +87,10 @@ export class InjectorCRT {
     const xi = channels.indexOf(config.xChannel)
     const yi = channels.indexOf(config.yChannel)
     const ti = channels.indexOf(config.ttlChannel)
-    if (xi < 0 || yi < 0 || ti < 0 || xi === yi || xi === ti || yi === ti) return
+    // Raw debug is permitted without TTL; gated modes always need an actual TTL sample.
+    const allowRaw = config.ttlMode === 'unverified' && config.debugCandidate === 'raw'
+    if (xi < 0 || yi < 0 || (ti < 0 && !allowRaw) ||
+        xi === yi || (ti >= 0 && (xi === ti || yi === ti))) return
     const limit = Math.min(samples.length, 512)
     for (let i = 0; i < limit; i++) {
       const sample = samples[i]
@@ -119,7 +122,7 @@ export class InjectorCRT {
     this.offscreen = document.createElement('canvas')
     this.offscreen.width = w; this.offscreen.height = h
     this.image = this.offscreen.getContext('2d')?.createImageData(w, h) ?? null
-    this.pending.length = 0
+    // Preserve new sample points queued before the very first canvas paint.
     this.lastPaint = 0
   }
   paint(ctx: CanvasRenderingContext2D, width: number, height: number, cfg: InjectorConfig, now = performance.now()) {
