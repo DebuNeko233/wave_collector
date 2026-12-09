@@ -117,6 +117,7 @@ class CrtDensity {
     std::vector<Point> ring_;
     std::size_t head_ = 0, size_ = 0;
     std::vector<std::uint32_t> counts_;
+    std::vector<std::uint64_t> lastHit_;
     std::uint64_t latestSample_ = 0;
     double rate_ = 1.0;
     bool cappedByCount_ = false;
@@ -152,7 +153,10 @@ class CrtDensity {
         if (size_ >= c_.pointLimit) { evict(); cappedByCount_ = true; }
         ring_[(head_ + size_) % MaxPoints] = {sample, x, y, pos};
         ++size_;
-        if (pos != Outside) ++counts_[pos];
+        if (pos != Outside) {
+            ++counts_[pos];
+            lastHit_[pos] = sample;
+        }
     }
 public:
     explicit CrtDensity(CrtConfig c, int mask, double rate = 1.0) : c_(std::move(c)),
@@ -162,6 +166,7 @@ public:
         if (rolling()) {
             ring_.resize(MaxPoints);
             counts_.resize(static_cast<std::size_t>(c_.width) * c_.height, 0);
+            lastHit_.resize(counts_.size(), 0);
         }
         for (std::size_t j = 0; j < channels_.size(); ++j) {
             if (channels_[j] == c_.xChannel) xi_ = static_cast<int>(j);
@@ -179,13 +184,23 @@ public:
             (c_.gate != "raw" && (c_.ttlChannel != next.ttlChannel ||
              c_.delay != next.delay || c_.threshold != next.threshold)) ||
             c_.clearToken != next.clearToken) return false;
+        const bool remap = c_.width != next.width || c_.height != next.height ||
+            c_.centerX != next.centerX || c_.centerY != next.centerY ||
+            c_.pxX != next.pxX || c_.pxY != next.pxY ||
+            c_.invertX != next.invertX || c_.invertY != next.invertY;
         c_ = next;
-        counts_.assign(static_cast<std::size_t>(c_.width) * c_.height, 0);
-        // Rebuild first so evictions always decrement the correct projection.
-        for (std::size_t i = 0; i < size_; ++i) {
-            auto& p = ring_[(head_ + i) % MaxPoints];
-            p.pixel = pixel(p.x, p.y);
-            if (p.pixel != Outside) ++counts_[p.pixel];
+        if (remap) {
+            counts_.assign(static_cast<std::size_t>(c_.width) * c_.height, 0);
+            lastHit_.assign(counts_.size(), 0);
+            // Rebuild first so evictions always decrement the new projection.
+            for (std::size_t i = 0; i < size_; ++i) {
+                auto& p = ring_[(head_ + i) % MaxPoints];
+                p.pixel = pixel(p.x, p.y);
+                if (p.pixel != Outside) {
+                    ++counts_[p.pixel];
+                    lastHit_[p.pixel] = p.sample;
+                }
+            }
         }
         cappedByCount_ = false;
         expire(latestSample_);
@@ -258,17 +273,27 @@ public:
         std::uint64_t inView = 0;
         std::uint32_t peak = 0;
         for (auto count : counts_) if (count) { ++occupied; inView += count; peak = std::max(peak, count); }
-        const bool dense = occupied * 8 > counts_.size() * 4;
+        const bool phosphor = c_.window == "phosphor";
+        const std::size_t cell = phosphor ? 5 : 4;
+        const bool dense = occupied * (4 + cell) > counts_.size() * cell;
         std::vector<std::uint8_t> bytes;
-        bytes.reserve(dense ? counts_.size() * 4 : occupied * 8);
+        bytes.reserve(dense ? counts_.size() * cell : occupied * (4 + cell));
         const auto put32 = [&](std::uint32_t v) {
             for (int shift = 0; shift < 32; shift += 8)
                 bytes.push_back(static_cast<std::uint8_t>(v >> shift));
         };
         for (std::size_t i = 0; i < counts_.size(); ++i) {
             const auto count = counts_[i];
-            if (dense) put32(count);
-            else if (count) { put32(static_cast<std::uint32_t>(i)); put32(count); }
+            if (!dense && !count) continue;
+            if (!dense) put32(static_cast<std::uint32_t>(i));
+            put32(count);
+            if (phosphor) {
+                // Last-hit age relative to this retained window, not a fake
+                // extra point. No light from expired samples survives.
+                const double fraction = count ? std::min(1.0,
+                    double(latestSample_ - lastHit_[i]) / double(ageLimit())) : 1.0;
+                bytes.push_back(static_cast<std::uint8_t>(std::lround(255 * fraction)));
+            }
         }
         const double span = size_ ? (double(latestSample_ - oldest().sample) + 1.0) / rate_ : 0.0;
         // Instantaneous snapshot, not additive: the renderer must replace its grid.
@@ -276,9 +301,11 @@ public:
         o << "{\"type\":\"crt_density\",\"generation\":" << generation
           << ",\"request_id\":" << c_.requestId
           << ",\"width\":" << c_.width << ",\"height\":" << c_.height
-          << ",\"encoding\":\"" << (dense ? "dense_u32" : "sparse_u32_u32") << "\""
+          << ",\"encoding\":\"" << (dense ? (phosphor ? "dense_u32_age8" : "dense_u32") :
+                  (phosphor ? "sparse_u32_u32_age8" : "sparse_u32_u32")) << "\""
           << ",\"data_base64\":\"" << crtBase64(bytes) << "\""
           << ",\"window_mode\":\"" << c_.window << "\""
+          << ",\"window_seconds\":" << c_.windowSeconds
           << ",\"retained_points\":" << size_ << ",\"in_view_points\":" << inView
           << ",\"occupied_pixels\":" << occupied << ",\"peak_hits\":" << peak
           << ",\"point_limit\":" << c_.pointLimit
