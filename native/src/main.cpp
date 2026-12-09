@@ -193,6 +193,16 @@ public:
         queue_[write_] = std::move(b); write_ = (write_ + 1) % queue_.size(); ++used_;
         hasItems_.notify_one(); return true;
     }
+    // Nonblocking display queue; capture/writer threads must never await a renderer.
+    bool tryPush(const Block& b) {
+        std::lock_guard lk(mu_);
+        if (done_ || used_ >= queue_.size()) return false;
+        queue_[write_] = b;
+        write_ = (write_ + 1) % queue_.size();
+        ++used_;
+        hasItems_.notify_one();
+        return true;
+    }
     bool pop(Block& b) {
         std::unique_lock lk(mu_);
         hasItems_.wait(lk, [&]{ return used_ > 0 || done_; });
@@ -260,6 +270,8 @@ static void preview(const Block& b, int mask, double rate, int ttlChannel, int t
     }
     send(o.str() + "]}");
 }
+#include "crt_density.h"
+
 static void writeMetadata(const fs::path& folder, const std::string& source, const std::string& continuity,
                           const std::vector<std::string>& names, int mask, double requested, double actual,
                           const std::string& unit, uint64_t total, const std::vector<Segment>& seg) {
@@ -294,6 +306,11 @@ static int record(const Args& args) {
     if (unit != "V" && unit != "mV") throw std::runtime_error("Unit must be V or mV");
     const int displayTTLChannel = static_cast<int>(args.integer("--display-ttl-channel", 2, 0, 3));
     const int displayTTLDelay = static_cast<int>(args.integer("--display-ttl-delay", 0, -2048, 2048));
+    const CrtConfig crtConfig = crtConfiguration(args);
+    if (crtConfig.enabled) {
+        if (!(mask & (1 << crtConfig.xChannel)) || !(mask & (1 << crtConfig.yChannel)))
+            throw std::runtime_error("CRT X/Y source channels must be enabled");
+    }
     auto names = split(args.get("--names", "CH1|CH2|CH3|CH4"), '|');
     if (names.size() != 4) throw std::runtime_error("--names expects exactly four pipe-separated values");
     std::unique_ptr<Device> device;
@@ -361,8 +378,38 @@ static int record(const Args& args) {
             writeMetadata(folder, device->source(), device->continuity(), names, mask, requested, rate, unit, written, segments);
         } catch (...) { writerError = std::current_exception(); shouldStop = true; }
     });
+    // CRT preview has its own small nonblocking queue. The worker consumes
+    // ALL delivered ADC frames and emits at most 10 density packets per second.
+    // If it falls behind, visible missed frames are reported, never hidden.
+    std::unique_ptr<BlockQueue> crtQueue;
+    std::thread crtWorker;
+    std::atomic<uint64_t> crtDropped{0};
+    if (crtConfig.enabled) {
+        crtQueue = std::make_unique<BlockQueue>(32);
+        crtWorker = std::thread([&]() {
+            try {
+                CrtDensity density(crtConfig, mask);
+                auto lastEmission = Clock::now();
+                Block next;
+                while (crtQueue->pop(next)) {
+                    density.add(next);
+                    const auto now = Clock::now();
+                    if (now - lastEmission >= std::chrono::milliseconds(100)) {
+                        density.dropped(crtDropped.exchange(0));
+                        send(density.packet());
+                        lastEmission = now;
+                    }
+                }
+                density.dropped(crtDropped.exchange(0));
+                send(density.packet(true));
+            } catch (const std::exception& ex) {
+                send(err(std::string("CRT display worker stopped: ") + ex.what()));
+            }
+        });
+    }
     send("{\"type\":\"started\",\"folder\":" + quoted(utf8path(folder)) + ",\"rate\":" + std::to_string(rate) +
-         ",\"source\":" + quoted(device->source()) + ",\"continuity\":" + quoted(device->continuity()) + "}");
+         ",\"source\":" + quoted(device->source()) + ",\"continuity\":" + quoted(device->continuity()) +
+         ",\"crt_density_active\":" + std::string(crtConfig.enabled ? "true" : "false") + "}");
     // Process exit terminates the detached stdin monitor; it never touches device state.
     std::thread([] { std::string line; while (std::getline(std::cin, line)) if (line == "stop") { shouldStop = true; break; } }).detach();
     uint64_t frames = 0; auto lastPreview = Clock::now(); auto lastProgress = lastPreview;
@@ -375,6 +422,7 @@ static int record(const Args& args) {
             // Validate data before queue; a broken buffer must not be recorded as valid.
             if (b.data.size() != b.frames * ch.size()) throw std::runtime_error("Device buffer length mismatch");
             frames += b.frames;
+            if (crtQueue && !crtQueue->tryPush(b)) crtDropped.fetch_add(b.frames);
             auto now = Clock::now();
             if (now - lastPreview >= std::chrono::milliseconds(100)) {
                 preview(b, mask, rate, displayTTLChannel, displayTTLDelay);
@@ -393,7 +441,10 @@ static int record(const Args& args) {
     } catch (...) {
         captureError = std::current_exception(); shouldStop = true;
     }
-    queue.finish(); writer.join();
+    queue.finish();
+    if (crtQueue) crtQueue->finish();
+    writer.join();
+    if (crtWorker.joinable()) crtWorker.join();
     if (writerError) std::rethrow_exception(writerError);
     if (captureError) std::rethrow_exception(captureError);
     send("{\"type\":\"stopped\",\"captured\":" + std::to_string(frames) + ",\"written\":" + std::to_string(written.load()) + ",\"folder\":" + quoted(utf8path(folder)) + "}");
