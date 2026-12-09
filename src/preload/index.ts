@@ -13,7 +13,7 @@ export interface RecordingConfig {
   unit: Unit
   names: string[]
   /** Display-only CRT configuration; raw captured data are never TTL-filtered. */
-  injector?: InjectorConfig
+  injector?: InjectorConfig & { rasterWidth?: number, rasterHeight?: number }
 }
 export interface ExportConfig {
   input: string
@@ -31,6 +31,21 @@ export type AcqEvent = {
   channel_mask?: number
   total_frames?: number
   ttl_present?: boolean
+  crt_density_active?: boolean
+  width?: number
+  height?: number
+  encoding?: 'dense_u16' | 'sparse_u32_u16'
+  /** Base64 raw uint16 spatial density increments (bounded 960 x 640). */
+  data_base64?: string
+  processed?: number
+  visible?: number
+  blanked?: number
+  unknown?: number
+  invalid?: number
+  out_of_range?: number
+  saturated_hits?: number
+  display_dropped_frames?: number
+  final?: boolean
   displayed_frames?: number
   packets?: number
   message?: string
@@ -59,7 +74,8 @@ const api = {
   record: (cfg: RecordingConfig): Promise<{ started: boolean }> => ipcRenderer.invoke('acq:record', cfg),
   stop: (): Promise<{ stopped: boolean }> => ipcRenderer.invoke('acq:stop'),
   exportCsv: (cfg: ExportConfig): Promise<{ type: string, files?: number, frames?: number, output?: string }> => ipcRenderer.invoke('acq:export', cfg),
-  replay: (cfg: { input: string, ttlChannel: number, ttlDelaySamples: number }): Promise<{ complete: boolean }> =>
+  replay: (cfg: { input: string, ttlChannel: number, ttlDelaySamples: number,
+    injector?: InjectorConfig & { rasterWidth?: number, rasterHeight?: number } }): Promise<{ complete: boolean }> =>
     ipcRenderer.invoke('acq:replay', cfg),
   onEvent: (callback: (event: AcqEvent) => void): (() => void) => {
     const listener = (_: Electron.IpcRendererEvent, event: AcqEvent) => callback(event)
