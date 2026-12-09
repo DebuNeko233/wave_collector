@@ -2,7 +2,7 @@ name: Windows build and native roundtrip
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/ht6004bx-continuous-stream-test]
   pull_request:
 
 jobs:
