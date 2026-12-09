@@ -3,10 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   Monitor, Scissor, DataLine, FolderOpened, VideoPlay, VideoPause,
-  Download, ArrowDown, ArrowUp, InfoFilled
+  Download, ArrowDown, ArrowUp, InfoFilled, Setting
 } from '@element-plus/icons-vue'
 import type { AcqEvent, RecordingConfig, ExportConfig } from '../../preload/index'
 import { supportedSampleRates, preferredSampleRate } from './sampleRates'
+import { InjectorCRT, injectorDefaults, type InjectorConfig } from './injectorCRT'
 
 type Channel = { id: number; enabled: boolean; name: string; color: string }
 type LogLevel = 'info' | 'warn' | 'error'
@@ -25,8 +26,34 @@ const splitter = reactive<ExportConfig>({
   input: '', output: '', mask: 3, start: 0, count: 0, pointsPerFile: 100000, unit: 'mV'
 })
 
-const page = ref<'capture' | 'splitter'>('capture')
-const scopeMode = ref<'overlay' | 'stack' | 'xy'>('overlay')
+const page = ref<'capture' | 'splitter' | 'settings'>('capture')
+const scopeMode = ref<'overlay' | 'stack' | 'xy' | 'injector'>('overlay')
+const injector = reactive<InjectorConfig>({ ...injectorDefaults })
+const crt = new InjectorCRT()
+const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0 })
+const ttlReady = computed(() => {
+  const ids = [injector.xChannel, injector.yChannel, injector.ttlChannel]
+  return new Set(ids).size === 3 && ids.every(id => selectedMask.value & (1 << id))
+})
+const ttlStatusText = computed(() => {
+  if (!ttlReady.value) return '请在通道设置中启用 X / Y / TTL 三路输入'
+  if (injector.ttlMode === 'sync_pulse') return '同步脉冲模式尚未标定，禁止电平门控'
+  if (injector.ttlMode === 'unverified')
+    return injector.debugCandidate === 'none' ? 'TTLB 未校验：默认不绘制可见轨迹' :
+      'TTLB 未校验 · 当前为诊断候选点云'
+  return '按已选择的 TTL 电平门控 · 请以现场 CRT 校验极性'
+})
+function resetInjectorView() {
+  crt.reset()
+  crtCounts.visible = crtCounts.hidden = crtCounts.unknown = crtCounts.outOfRange = 0
+  scheduleDraw()
+}
+function syncInjectorStats() {
+  crtCounts.visible = crt.stats.visiblePreview
+  crtCounts.hidden = crt.stats.blankedPreview
+  crtCounts.unknown = crt.stats.unknownPreview
+  crtCounts.outOfRange = crt.stats.outOfRange
+}
 const xyX = ref(0)
 const xyY = ref(1)
 // Non-reactive, fixed-size XY point ring: bounded CPU and memory regardless of recording length.
@@ -175,6 +202,16 @@ function drawScope() {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+  if (scopeMode.value === 'injector') {
+    crt.paint(ctx, width, height, injector)
+    syncInjectorStats()
+    ctx.textAlign = 'left'
+    ctx.font = '12px "Microsoft YaHei UI", system-ui, sans-serif'
+    ctx.fillStyle = injector.background === 'dark' ? '#ffbe87' : '#985013'
+    if (injector.ttlMode === 'unverified' || injector.ttlMode === 'sync_pulse' || !ttlReady.value)
+      ctx.fillText(ttlStatusText.value, 16, 23)
+    return
+  }
   ctx.fillStyle = '#0a101a'
   ctx.fillRect(0, 0, width, height)
   const left = 22, right = width - 23, top = 22, bottom = height - 29
@@ -288,6 +325,10 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       previewStart.value = event.start_index || 0
       previewFrameCount.value = event.frames || 0
       acceptAlignedSamples(event.aligned_samples)
+      if (scopeMode.value === 'injector') {
+        crt.ingest(event.aligned_samples, event.ttl_aligned, previewChannels, injector)
+        syncInjectorStats()
+      }
       scheduleDraw()
       break
     case 'stopped':
@@ -311,6 +352,11 @@ watch([rates, selectedMask], () => {
   if (!live.value && rates.value.length && !rates.value.includes(form.rate)) form.rate = preferredSampleRate(rates.value)
 }, { immediate: true })
 watch([scopeMode, () => form.unit, selectedMask], scheduleDraw)
+watch(injector, () => {
+  resetInjectorView()
+  try { localStorage.setItem('wave-collector-injector-settings', JSON.stringify(injector)) }
+  catch { /* Private mode or disabled localStorage; display still functions */ }
+}, { deep: true })
 watch([xyX, xyY], () => { clearXY(); scheduleDraw() })
 watch(selectedMask, () => {
   const ids = selected.value.map(ch => ch.id)
@@ -327,7 +373,22 @@ watch(page, async () => {
   scheduleDraw()
 })
 
+let crtTimer: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
+  try {
+    const raw = localStorage.getItem('wave-collector-injector-settings')
+    if (raw) {
+      const settings = JSON.parse(raw) as Partial<InjectorConfig>
+      for (const name of Object.keys(injectorDefaults) as (keyof InjectorConfig)[]) {
+        const v = settings[name]
+        if (typeof v === typeof injectorDefaults[name] && (typeof v !== 'number' || Number.isFinite(v)))
+          Object.assign(injector, { [name]: v })
+      }
+    }
+  } catch { /* ignore invalid saved CRT settings */ }
+  crtTimer = setInterval(() => {
+    if (page.value === 'capture' && scopeMode.value === 'injector') scheduleDraw()
+  }, 80) // bounded 12.5 fps phosphor decay
   const saved = localStorage.getItem('wave-collector-ui')
   if (saved) {
     try {
@@ -360,6 +421,7 @@ onBeforeUnmount(() => {
   unsubscribe?.()
   resizeObserver?.disconnect()
   window.removeEventListener('resize', scheduleDraw)
+  if (crtTimer) clearInterval(crtTimer)
 })
 
 async function pickFolder(target: 'record' | 'export') {
@@ -381,18 +443,23 @@ async function beginRecord() {
   if (!form.output) return ElMessage.warning('请选择记录目录')
   if (!rates.value.includes(form.rate)) return ElMessage.warning('请选择有效采样率')
   if (channels.some(c => !c.name.trim() || c.name.includes('|'))) return ElMessage.warning('通道名不能为空且不能包含 |')
+  if (scopeMode.value === 'injector' && !ttlReady.value)
+    return ElMessage.warning('注入机显示需要启用三个不同的 X/Y/TTL 通道')
   form.mask = selectedMask.value
   form.names = channels.map(c => c.name.trim())
   previewChannels = selected.value.map(c => c.id)
   preview.value = []; previewFrameCount.value = 0
   clearXY()
+  resetInjectorView()
   captured.value = 0; written.value = 0; pending.value = 0; elapsed.value = 0
   actualRate.value = 0; errorText.value = ''
   await nextTick()
   scheduleDraw()
   try {
     localStorage.setItem('wave-collector-ui', JSON.stringify({ names: form.names, output: form.output }))
-    await window.acquisition.record({ ...form, names: [...form.names] })
+    await window.acquisition.record({
+      ...form, names: [...form.names], injector: { ...injector }
+    })
     live.value = true
   } catch (e) { log(String(e), 'error'); ElMessage.error(String(e)) }
 }
@@ -432,6 +499,9 @@ async function changeSource() {
         <button class="rail-link" :class="{ selected: page === 'splitter' }" title="分割器" aria-label="分割器" @click="page = 'splitter'">
           <el-icon :size="20" class="rail-icon"><Scissor /></el-icon>
         </button>
+        <button class="rail-link" :class="{ selected: page === 'settings' }" title="注入机设置" aria-label="注入机设置" @click="page = 'settings'">
+          <el-icon :size="20" class="rail-icon"><Setting /></el-icon>
+        </button>
       </div>
       <div class="rail-bottom">WC</div>
     </aside>
@@ -439,7 +509,7 @@ async function changeSource() {
     <div class="app-content">
       <header class="app-topbar">
         <div class="app-heading">
-          <h1>{{ page === 'capture' ? '波形采集' : '记录分割' }}</h1>
+          <h1>{{ page === 'capture' ? '波形采集' : page === 'splitter' ? '记录分割' : '注入机显示设置' }}</h1>
           <span class="header-divider"></span>
           <span class="hardware-name">{{ form.source === 'hantek' ? 'HT6004BX' : '模拟设备' }}</span>
         </div>
@@ -471,16 +541,20 @@ async function changeSource() {
                     </el-select>
                   </label>
                 </div>
+                <div v-else-if="scopeMode === 'injector'" class="implant-mode-note">
+                  X CH{{ injector.xChannel + 1 }} · Y CH{{ injector.yChannel + 1 }} · TTL CH{{ injector.ttlChannel + 1 }}
+                  <el-button link size="small" @click="page = 'settings'">设置</el-button>
+                </div>
                 <div v-else class="trace-legend">
                   <span v-for="ch in selected" :key="ch.id" class="trace-key"><i :style="{ background: ch.color }"></i>{{ ch.name }}</span>
                 </div>
-                <el-segmented v-model="scopeMode" class="scope-mode" :options="[{ label: '叠加', value: 'overlay' }, { label: '分轨', value: 'stack' }, { label: 'XY', value: 'xy', disabled: selected.length < 2 }]" size="small" />
+                <el-segmented v-model="scopeMode" class="scope-mode" :options="[{ label: '叠加', value: 'overlay' }, { label: '分轨', value: 'stack' }, { label: 'XY', value: 'xy', disabled: selected.length < 2 }, { label: '注入机', value: 'injector' }]" size="small" />
               </div>
             </div>
             <div ref="scopeViewport" class="scope-viewport"><canvas ref="scopeCanvas" class="scope-canvas"></canvas></div>
             <div class="scope-foot">
-              <span>{{ scopeMode === 'xy' ? `${formatCount(xyDisplayCount)} / ${XY_MAX_POINTS} 点（显示上限）` : previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
-              <span>{{ scopeMode === 'xy' ? '同步点绘 · 完整数据正常写盘' : `${form.unit} · ${selected.length} CH` }}</span>
+              <span>{{ scopeMode === 'injector' ? `有效预览 ${formatCount(crtCounts.visible)} · 消隐 ${formatCount(crtCounts.hidden)}` : scopeMode === 'xy' ? `${formatCount(xyDisplayCount)} / ${XY_MAX_POINTS} 点（显示上限）` : previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
+              <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)}` : scopeMode === 'xy' ? '同步点绘 · 完整数据正常写盘' : `${form.unit} · ${selected.length} CH` }}</span>
             </div>
           </section>
 
@@ -556,6 +630,74 @@ async function changeSource() {
         </aside>
       </div>
 
+      <main v-else-if="page === 'settings'" class="splitter-page injector-settings-page">
+        <div class="injector-settings-heading">
+          <h2>原厂 CRT 显示重建</h2>
+          <p>仅使用 CRT 输出 X Disp / Y Disp / TTLB，不连接高压偏转极板。TTL 有效极性和电平必须由现场工程师确认。</p>
+        </div>
+        <div class="splitter-layout">
+          <section class="split-panel">
+            <div class="split-head"><h3>通道映射与 TTL 门控</h3></div>
+            <div class="numeric-fields">
+              <div class="field"><label>水平 X Disp</label><el-select v-model="injector.xChannel" :disabled="live">
+                <el-option v-for="ch in channels" :key="ch.id" :label="`CH${ch.id+1}`" :value="ch.id" />
+              </el-select></div>
+              <div class="field"><label>纵向 Y Disp</label><el-select v-model="injector.yChannel" :disabled="live">
+                <el-option v-for="ch in channels" :key="ch.id" :label="`CH${ch.id+1}`" :value="ch.id" />
+              </el-select></div>
+              <div class="field"><label>TTLB 模拟输入</label><el-select v-model="injector.ttlChannel" :disabled="live">
+                <el-option v-for="ch in channels" :key="ch.id" :label="`CH${ch.id+1}`" :value="ch.id" />
+              </el-select></div>
+              <div class="field"><label>TTL 模拟阈值 (V)</label><el-input-number v-model="injector.ttlThresholdV" :step="0.1" :precision="3" :min="-20" :max="20" /></div>
+            </div>
+            <div class="field"><label>TTLB 处理模式（默认未校验）</label>
+              <el-select v-model="injector.ttlMode">
+                <el-option label="未校验 · 不显示可信轨迹" value="unverified" />
+                <el-option label="显示有效 = 高电平（实测确认后）" value="active_high" />
+                <el-option label="显示有效 = 低电平（实测确认后）" value="active_low" />
+                <el-option label="同步脉冲 · 尚未实现门控" value="sync_pulse" />
+              </el-select>
+            </div>
+            <div v-if="injector.ttlMode === 'unverified'" class="field">
+              <label>未校验候选点绘（仅调试）</label>
+              <el-segmented v-model="injector.debugCandidate" :options="[
+                { label: '隐藏', value: 'none' }, { label: '高候选', value: 'high' },
+                { label: '低候选', value: 'low' }, { label: '原始点', value: 'raw' } ]" block />
+            </div>
+            <div class="field"><label>TTL 延时（采样点，正值读取较晚 TTL）</label>
+              <el-input-number v-model="injector.ttlDelaySamples" :disabled="live" :min="-2048" :max="2048" :step="1" controls-position="right" />
+            </div>
+            <p class="injector-note">TTL 当前仅支持同设备模拟通道同步采集；不假设 J13 TTLB 的电压、极性或是否为电平消隐。更改通道/延时须重新开始录制。</p>
+          </section>
+          <section class="split-panel">
+            <div class="split-head"><h3>固定 XY 标定与余辉</h3></div>
+            <div class="numeric-fields">
+              <div class="field"><label>X 中心电压 (V)</label><el-input-number v-model="injector.centerXV" :step="0.1" :precision="3" :min="-100" :max="100" /></div>
+              <div class="field"><label>Y 中心电压 (V)</label><el-input-number v-model="injector.centerYV" :step="0.1" :precision="3" :min="-100" :max="100" /></div>
+              <div class="field"><label>水平比例 (px/V)</label><el-input-number v-model="injector.pixelsPerVX" :min="1" :max="2000" /></div>
+              <div class="field"><label>纵向比例 (px/V)</label><el-input-number v-model="injector.pixelsPerVY" :min="1" :max="2000" /></div>
+              <div class="field"><label>余辉时间 (s)</label><el-input-number v-model="injector.persistenceSeconds" :min="0.1" :max="15" :precision="1" :step="0.5" /></div>
+              <div class="field"><label>点大小 (px)</label><el-input-number v-model="injector.pointSizePx" :min="1" :max="5" /></div>
+              <div class="field"><label>亮度</label><el-input-number v-model="injector.brightness" :min="0.2" :max="3" :precision="1" :step="0.2" /></div>
+              <div class="field"><label>显示背景</label>
+                <el-segmented v-model="injector.background" :options="[{ label: '深色', value: 'dark' }, { label: '白色', value: 'white' }]" block />
+              </div>
+            </div>
+            <div class="injector-switches">
+              <el-checkbox v-model="injector.invertX">水平反向</el-checkbox>
+              <el-checkbox v-model="injector.invertY">垂直反向</el-checkbox>
+            </div>
+            <p class="injector-note">坐标不随每帧信号最值自动缩放；只以有效点增量累积绿色余辉，不补线、不拟合正常轮廓。设定仅影响显示，不修改保存值。</p>
+          </section>
+        </div>
+        <div class="injector-settings-footer">
+          <span>硬件无丢点连续性尚未验证 · TTL 诊断候选不代表工艺合格</span>
+          <div class="injector-footer-actions">
+            <el-button @click="resetInjectorView">清除余辉</el-button>
+            <el-button type="primary" @click="scopeMode = 'injector'; page = 'capture'">返回注入机显示</el-button>
+          </div>
+        </div>
+      </main>
       <main v-else class="splitter-page">
         <div v-if="errorText" class="inline-alert">{{ errorText }}</div>
         <div class="splitter-layout">
