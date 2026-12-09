@@ -1,0 +1,101 @@
+/** Bounded oscilloscope preview history. Gaps in NORMAL trigger windows stay gaps. */
+export type Envelope = [number, number]
+export interface TimeSlice {
+  start: number
+  frames: number
+  rate: number
+  channels: number[]
+  data: Envelope[][]
+}
+export const TIME_DIV_SECONDS = [
+  0, 1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5,
+  1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3,
+  1e-2, 2e-2, 5e-2, .1, .2, .5, 1, 2
+] as const
+export const VOLTS_DIV = [
+  0, .001, .002, .005, .01, .02, .05, .1, .2, .5, 1, 2, 5, 10
+] as const
+
+export interface ScopeDisplaySettings {
+  secondsPerDiv: number // 0 = fit latest available capture window
+  horizontalShiftDiv: number // 0 = latest; positive = looking backwards
+  voltsPerDiv: number[] // 0 = auto, indexed by physical CH
+  centerVolts: number[]
+  showGrid: boolean
+  held: boolean
+  adjustChannel: number
+}
+export const defaultScopeDisplay = (): ScopeDisplaySettings => ({
+  secondsPerDiv: 0,
+  horizontalShiftDiv: 0,
+  voltsPerDiv: [0, 0, 0, 0],
+  centerVolts: [0, 0, 0, 0],
+  showGrid: true,
+  held: false,
+  adjustChannel: 0
+})
+
+/** Copy only validated envelope packets; never construct interpolated samples. */
+export class ScopeHistory {
+  private slices_: TimeSlice[] = []
+  constructor(readonly maxPackets = 180) {
+    if (!Number.isInteger(maxPackets) || maxPackets < 1 || maxPackets > 2000)
+      throw new RangeError('Invalid scope history capacity')
+  }
+  clear() { this.slices_.length = 0 }
+  get slices(): readonly TimeSlice[] { return this.slices_ }
+  get latest(): TimeSlice | undefined { return this.slices_[this.slices_.length - 1] }
+  ingest(event: {
+    start_index?: number, frames?: number, rate?: number, data?: Envelope[][]
+  }, channels: number[]): boolean {
+    const start = event.start_index, frames = event.frames, rate = event.rate
+    if (!Number.isSafeInteger(start) || start! < 0 ||
+        !Number.isSafeInteger(frames) || frames! <= 0 ||
+        !Number.isFinite(rate) || rate! <= 0 || channels.length < 1 ||
+        !Array.isArray(event.data) || event.data.length !== channels.length) return false
+    const data: Envelope[][] = []
+    for (const row of event.data) {
+      if (!Array.isArray(row) || !row.length || row.length > 4096) return false
+      const line: Envelope[] = []
+      for (const bin of row) {
+        if (!Array.isArray(bin) || bin.length !== 2 ||
+            !Number.isFinite(bin[0]) || !Number.isFinite(bin[1]) || bin[0] > bin[1])
+          return false
+        line.push([bin[0], bin[1]])
+      }
+      data.push(line)
+    }
+    const old = this.latest
+    if (old && (old.rate !== rate ||
+        old.channels.join(',') !== channels.join(',') ||
+        start! < old.start + old.frames)) this.clear()
+    this.slices_.push({
+      start: start!, frames: frames!, rate: rate!, channels: [...channels], data
+    })
+    if (this.slices_.length > this.maxPackets) this.slices_.shift()
+    return true
+  }
+  get hasGaps() {
+    return this.slices_.some((s, i) => i > 0 &&
+      s.start > this.slices_[i - 1].start + this.slices_[i - 1].frames)
+  }
+}
+
+export interface ScopeWindow {
+  left: number, right: number, rate: number, secondsPerDiv: number
+}
+export function scopeWindow(latest: TimeSlice | undefined, secondsPerDiv: number,
+                            horizontalShiftDiv: number): ScopeWindow | null {
+  if (!latest) return null
+  const div = secondsPerDiv > 0 ? secondsPerDiv : latest.frames / latest.rate / 10
+  const shift = Math.max(0, horizontalShiftDiv)
+  const right = latest.start + latest.frames - shift * div * latest.rate
+  return { left: right - 10 * div * latest.rate, right, rate: latest.rate, secondsPerDiv: div }
+}
+export function autoVoltsPerDiv(peakVolts: number): number {
+  return Math.max(.000125, Math.abs(peakVolts) / 3.5)
+}
+export function scopeY(volts: number, centerVolts: number, voltsPerDiv: number,
+                       laneCenter: number, pixelsPerDiv: number): number {
+  return laneCenter - (volts - centerVolts) / voltsPerDiv * pixelsPerDiv
+}
