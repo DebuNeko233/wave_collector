@@ -357,6 +357,7 @@ static int record(const Args& args) {
     BlockQueue queue(128);
     std::vector<Segment> segments;
     std::atomic<uint64_t> written{0};
+    std::atomic<std::uint64_t> diskAvailable{std::numeric_limits<std::uint64_t>::max()};
     std::exception_ptr writerError;
     std::exception_ptr captureError;
     std::thread writer([&]() {
@@ -384,7 +385,20 @@ static int record(const Args& args) {
                 inFile = 0;
             };
             Block b;
+            auto lastDiskCheck = Clock::now() - std::chrono::seconds(6);
             while (queue.pop(b)) {
+                if (Clock::now() - lastDiskCheck >= std::chrono::seconds(5)) {
+                    lastDiskCheck = Clock::now();
+                    std::error_code diskError;
+                    const auto space = fs::space(folder, diskError);
+                    if (!diskError) {
+                        diskAvailable = space.available;
+                        if (space.available < 512ULL * 1024 * 1024) {
+                            send("{\"type\":\"log\",\"message\":\"磁盘可用空间不足 512 MiB，已请求安全停止采集并保存\"}");
+                            shouldStop = true;
+                        }
+                    }
+                }
                 size_t offset = 0;
                 while (offset < b.frames) {
                     if (!file.is_open()) open(b.start + offset);
@@ -504,6 +518,7 @@ static int record(const Args& args) {
                   << ",\"pending_blocks\":" << queue.size()
                   << ",\"display_pending_blocks\":" << (crtQueue ? crtQueue->size() : 0)
                   << ",\"display_dropped_frames\":" << crtDropped.load()
+                  << ",\"disk_free_bytes\":" << diskAvailable.load()
                   << ",\"elapsed_s\":"
                   << std::fixed << std::setprecision(2) << std::chrono::duration<double>(now-started).count() << '}';
                 send(o.str()); lastProgress = now;
