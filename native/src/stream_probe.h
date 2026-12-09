@@ -141,6 +141,10 @@ class HantekScanProbe final : public StreamProbe {
         control_.nAlreadyReadLen = 0;
     }
 public:
+    ~HantekScanProbe() override {
+        // Vendor start control bit2 stops acquisition.
+        if (ready_) (void)dsoHTStartCollectData(device_, 0x04);
+    }
     double open(int mask, int timebase, bool roll) override {
         selected_ = channelsFromMask(mask);
         if (roll && timebase < 27) throw std::runtime_error("ROLL requires timebase >= 27");

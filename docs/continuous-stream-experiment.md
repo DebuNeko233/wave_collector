@@ -48,3 +48,7 @@ native/src/stream_probe.h 实现 mock 游标自检和 Windows 厂商 SDK SCAN/RO
 ## 后续
 
 先在实机验证低速 SCAN/ROLL 的游标变化与实际信号，再单独实验 USB 环形 RAM 读取，验证双通道 1.25 MSa/s 是否可以持续输出。禁止更改固件/EEPROM，不能仅以样本序号证明无丢点。
+
+### 可选的波形数据证据
+
+执行 PowerShell 测试命令时加上 -SaveSamples，会额外产生 *_samples.csv，逐行记录收到的通道电压、软件样本索引、当时的窗口重启计数及 USB 读批次到达主机时间。该时间不是硬件逐点采样时间戳，软件索引也不能证明不同触发窗口之间没有间隙。CSV 只用于实验诊断，不作为正式 .zwraw 连续采集结果。

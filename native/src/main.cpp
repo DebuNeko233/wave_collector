@@ -507,6 +507,18 @@ static int streamProbe(const Args& args) {
     const int seconds = static_cast<int>(args.integer("--seconds", 10, 1, 3600));
     const int pollMs = static_cast<int>(args.integer("--poll-ms", 20, 5, 250));
     const auto channels = channelsFromMask(mask);
+    // Host timestamps belong to USB read batches, not individual hardware samples.
+    std::ofstream samplesCsv;
+    const std::string samplesPath = args.get("--samples-csv");
+    if (!samplesPath.empty()) {
+        const auto csvFile = fromUtf8(samplesPath);
+        if (csvFile.has_parent_path()) fs::create_directories(csvFile.parent_path());
+        samplesCsv.open(csvFile, std::ios::binary | std::ios::trunc);
+        if (!samplesCsv) throw std::runtime_error("Cannot open experimental sample CSV");
+        samplesCsv << "host_batch_elapsed_s,window_restart_count,software_sample_index";
+        for (int ch : channels) samplesCsv << ",CH" << (ch+1) << "_V";
+        samplesCsv << '\n';
+    }
 
     std::unique_ptr<StreamProbe> probe;
     if (source == "mock") probe = std::make_unique<MockStreamProbe>();
@@ -529,12 +541,30 @@ static int streamProbe(const Args& args) {
         for (const float voltage : interleaved)
             if (!std::isfinite(voltage)) throw std::runtime_error("SDK probe returned invalid voltage");
         const auto now = Clock::now();
+        if (samplesCsv.is_open() && frames) {
+            const double hostBatchSeconds = std::chrono::duration<double>(now - started).count();
+            const auto probeStats = probe->diagnostics();
+            for (std::size_t i = 0; i < frames; ++i) {
+                samplesCsv << std::fixed << std::setprecision(6) << hostBatchSeconds
+                           << ',' << probeStats.restarts << ','
+                           << (probeStats.samples - frames + i);
+                for (std::size_t ch = 0; ch < channels.size(); ++ch)
+                    samplesCsv << ',' << std::setprecision(8)
+                               << interleaved[i * channels.size() + ch];
+                samplesCsv << '\n';
+            }
+            if (!samplesCsv.good()) throw std::runtime_error("Experimental CSV write failed");
+        }
         if (now - lastStats >= std::chrono::seconds(1)) {
             send(streamProbeStatsJson("stream_probe_stats", probe->diagnostics(),
                  std::chrono::duration<double>(now - started).count(), false));
             lastStats = now;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(pollMs));
+    }
+    if (samplesCsv.is_open()) {
+        samplesCsv.flush();
+        if (!samplesCsv.good()) throw std::runtime_error("Experimental CSV flush failed");
     }
     const auto elapsed = std::chrono::duration<double>(Clock::now() - started).count();
     send(streamProbeStatsJson("stream_probe_done", probe->diagnostics(), elapsed, true));
