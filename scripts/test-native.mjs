@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
@@ -62,6 +62,24 @@ try {
   assert.match(first, /sample_rate_hz,20000/)
   assert.match(first, /amplitude_unit,mV/)
   assert.match(first, /\n,,0,[\d.-]+,[\d.-]+/)
+  // Monitor-only mode must use the same hardware/preview pipeline, with ZERO disk output.
+  const forbiddenFolder = join(temp, 'monitor_must_not_exist')
+  const viewLogs = run(['--mode','view','--source','mock','--rate','20000','--mask','7',
+    '--max-seconds','1','--output',forbiddenFolder,
+    '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-ttl','2',
+    '--crt-gate','high','--crt-width','800','--crt-height','500'])
+  const viewEvents = viewLogs.split('\n').filter(Boolean).map(line => JSON.parse(line))
+  const viewStart = viewEvents.find(event => event.type === 'started')
+  const viewEnd = viewEvents.find(event => event.type === 'stopped')
+  assert.equal(viewStart?.display_only, true)
+  assert.equal(viewStart?.folder, '')
+  assert.equal(viewEnd?.display_only, true)
+  assert.equal(viewEnd?.folder, '')
+  assert.ok(viewEnd?.captured > 0)
+  assert.equal(viewEnd?.written, 0)
+  assert.ok(viewEvents.some(event => event.type === 'crt_density'))
+  assert.ok(viewEvents.some(event => event.type === 'preview'))
+  assert.ok(!existsSync(forbiddenFolder), 'Monitor-only mode must not create any directory or raw file')
   // CH3 analog TTL: verify integer offset is applied before 512-point decimation.
   const ttlLogs = run(['--mode','record','--source','mock','--rate','20000','--mask','7',
     '--max-seconds','1','--segment-seconds','1','--segment-mb','1',
