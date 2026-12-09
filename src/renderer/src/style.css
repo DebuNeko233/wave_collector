@@ -171,3 +171,29 @@ button{cursor:pointer}
 .scope-foot>span:first-child,.scope-foot>span:last-child{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .scope-foot>span:last-child{text-align:right}
 .scope-foot>.scope-frame-index{flex:0 0 auto;white-space:nowrap;color:#a5bbd0;text-align:center;font-variant-numeric:tabular-nums}
+
+/* Compact oscilloscope controls: distinct channel selection and no overlapping toolbar content. */
+.scope-toolbar-end{flex:1 1 auto;justify-content:flex-end;gap:8px}
+.scope-toolbar-tools{display:flex;align-items:center;gap:4px;flex:0 0 auto}
+.scope-toolbar-tools>.el-button{margin:0;width:28px;min-width:28px;height:28px;min-height:28px;padding:0;border-radius:7px}
+.trace-legend{flex:0 1 auto;gap:3px}
+.trace-key{border:1px solid transparent;border-radius:6px;background:transparent;padding:5px 7px;cursor:pointer;font:500 11px 'Segoe UI',sans-serif}
+.trace-key:hover{background:rgba(75,112,140,.14);color:#e1f0fd}
+.trace-key.focused{background:#203549;border-color:#42617c;color:#eef8ff}
+.trace-key:focus-visible,.scope-toolbar-tools>.el-button:focus-visible{outline:2px solid #68bedb;outline-offset:1px}
+.implant-mode-note{flex:0 1 auto;max-width:none;overflow:visible}
+.implant-channel-map{min-width:0;max-width:185px;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
+.implant-mode-note>.el-button{flex:0 0 auto}
+.scope-canvas{touch-action:pan-y}
+@media(max-width:1320px){
+  .scope-toolbar{min-height:48px;height:auto;flex:0 0 auto;flex-wrap:wrap;align-content:center;row-gap:5px;padding:7px 12px}
+  .scope-label{flex:1 1 100%}
+  .scope-toolbar-end{width:100%;flex:1 1 100%;justify-content:space-between;gap:6px}
+  .implant-mode-note{max-width:none;overflow:visible}
+  .implant-channel-map{max-width:130px}
+}
+@media(max-width:1120px){
+  .scope-toolbar-end{flex-wrap:wrap;row-gap:4px}
+  .scope-toolbar-end .scope-mode{margin-left:auto;flex:0 0 214px;width:214px}
+  .trace-legend{flex-wrap:wrap}
+}

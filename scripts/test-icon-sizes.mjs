@@ -44,3 +44,23 @@ for (const icon of ['FolderOpened', 'VideoPlay', 'VideoPause', 'Download']) {
 }
 assert.doesNotMatch(css, /(?:^|\n)\s*(?:svg|\.application svg)\s*\{/, 'Avoid broad global SVG size rules')
 console.log('PASS: all app SVG icons have explicit wrappers or bounded Element Plus button sizing')
+
+
+const compactControls = [
+  ':aria-pressed="scopeDisplay.adjustChannel === ch.id"',
+  'class="scope-toolbar-tools"',
+  ':icon="Aim"',
+  '@wheel="onScopeWheel"',
+  'window.addEventListener(\'keydown\', onScopeKeydown)'
+]
+for (const text of compactControls) {
+  assert.ok(vue.includes(text), 'Missing scope interaction: ' + text)
+}
+for (const selector of [
+  '.scope-toolbar-tools>.el-button{',
+  '.trace-key.focused{',
+  '.implant-channel-map{',
+  '@media(max-width:1320px){'
+]) {
+  assert.ok(css.includes(selector), 'Scope toolbar missing responsive styling: ' + selector)
+}
