@@ -38,6 +38,42 @@ try {
   }
   assert.equal(csv.find(x => x.type === 'replay_done').packets, 2)
 
+  // Full-fidelity CRT replay must scan ALL 16,384 samples, not just 512 per packet.
+  const full = run(['--mode','replay-injector','--input',csvPath,
+    '--display-ttl-channel','2','--crt-enabled','1','--crt-x','0','--crt-y','1',
+    '--crt-ttl','2','--crt-gate','high','--crt-threshold','2.5',
+    '--crt-width','800','--crt-height','500','--max-packets','2'])
+  assert.equal(full.find(x => x.type === 'replay_started')?.crt_density_active, true)
+  const densityPackets = full.filter(x => x.type === 'crt_density')
+  assert.ok(densityPackets.length >= 2)
+  const latest = densityPackets.at(-1)
+  const expectedVisible = Array.from({ length: 16384 }, (_, i) =>
+    i % 60 >= 20 ? 1 : 0).reduce((a, b) => a + b, 0)
+  assert.equal(latest.processed, 16384)
+  assert.equal(latest.visible, expectedVisible)
+  assert.equal(latest.blanked, 16384 - expectedVisible)
+  assert.equal(latest.unknown, 0)
+  assert.equal(latest.out_of_range, 0)
+  let rasterHits = 0
+  for (const p of densityPackets) {
+    const bytes = Buffer.from(p.data_base64, 'base64')
+    if (p.encoding === 'sparse_u32_u16') {
+      assert.equal(bytes.length % 6, 0)
+      for (let j = 0; j < bytes.length; j += 6) {
+        assert.ok(bytes.readUInt32LE(j) < p.width * p.height)
+        rasterHits += bytes.readUInt16LE(j + 4)
+      }
+    } else {
+      assert.equal(p.encoding, 'dense_u16')
+      assert.equal(bytes.length, p.width * p.height * 2)
+      for (let j = 0; j < bytes.length; j += 2)
+        rasterHits += bytes.readUInt16LE(j)
+    }
+  }
+  assert.equal(rasterHits, expectedVisible,
+    'Every gated raw sample must contribute exactly once to spatial histogram')
+
+
   const missingFile = join(tmp, 'no_ttl.csv')
   writeFileSync(missingFile, 'timestamp_s,X_V,Y_V\n0.000,1,1\n0.001,2,2\n')
   const missing = run(['--mode','replay-injector','--input',missingFile])
@@ -73,7 +109,21 @@ try {
   assert.equal(exStart.ttl_present, true)
   assert.equal(exStart.rate, 20000)
   assert.equal(exported.find(x => x.type === 'replay_done').total_frames, 10000)
-  console.log('PASS: CRT timed CSV, zwraw sessions, exported CSV, exact TTL offsets, replay bounds')
+  const recorder = run(['--mode','record','--source','mock','--rate','20000',
+    '--mask','7','--max-seconds','1','--segment-seconds','2','--segment-mb','2',
+    '--output',tmp,'--names','X|Y|TTLB|CH4',
+    '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-ttl','2',
+    '--crt-gate','high','--crt-threshold','0',
+    '--crt-width','800','--crt-height','500'])
+  const stopped = recorder.find(x => x.type === 'stopped')
+  const final = recorder.filter(x => x.type === 'crt_density').at(-1)
+  assert.equal(recorder.find(x => x.type === 'started').crt_density_active, true)
+  assert.ok(final && stopped)
+  assert.equal(final.processed + final.display_dropped_frames, stopped.captured,
+    'Recording must account for every acquired frame on the display side')
+  assert.ok(recorder.some(x => x.type === 'stats' && x.disk_free_bytes > 0))
+
+  console.log('PASS: CRT all-sample histogram, exact TTL gating, native recording, CSV/zwraw replay')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }
