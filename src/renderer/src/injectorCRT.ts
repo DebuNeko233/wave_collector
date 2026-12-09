@@ -214,16 +214,26 @@ export class InjectorCRT {
       pixels[j + 3] = 255
     }
     this.offscreen.getContext('2d')?.putImageData(this.image, 0, 0)
+    // Uniform scaling: resize never distorts the real X/Y geometry.
+    const factor = this.densityMode ?
+      Math.min(width / this.width, height / this.height) : 1
+    const rasterW = this.densityMode ? this.width * factor : width
+    const rasterH = this.densityMode ? this.height * factor : height
+    const ox = (width - rasterW) / 2
+    const oy = (height - rasterH) / 2
     ctx.save()
     ctx.imageSmoothingEnabled = false
+    ctx.fillStyle = light ? '#ffffff' : '#070d0f'
+    ctx.fillRect(0, 0, width, height)
     if (cfg.pointSizePx > 1) {
+      // Glow affects presentation only; the crisp source-pixel pass stays exact.
       ctx.globalAlpha = .38
       ctx.filter = `blur(${Math.min(2, (cfg.pointSizePx - 1) * .45)}px)`
-      ctx.drawImage(this.offscreen, 0, 0, width, height)
+      ctx.drawImage(this.offscreen, ox, oy, rasterW, rasterH)
       ctx.globalAlpha = 1
       ctx.filter = 'none'
     }
-    ctx.drawImage(this.offscreen, 0, 0, width, height)
+    ctx.drawImage(this.offscreen, ox, oy, rasterW, rasterH)
     ctx.restore()
   }
 }
