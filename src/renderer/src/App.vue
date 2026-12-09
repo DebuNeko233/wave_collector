@@ -336,6 +336,9 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
     case 'connecting': log('连接采集设备'); break
     case 'replay_started':
       replaying.value = true
+      crtFullFrame.value = Boolean(event.crt_density_active)
+      crtGeneration.value = 0
+      crtReconfiguring.value = false
       previewSourceMask.value = event.channel_mask ?? null
       previewChannels = channels.filter(ch => (previewSourceMask.value ?? 0) & (1 << ch.id)).map(ch => ch.id)
       actualRate.value = event.rate || 0
