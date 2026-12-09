@@ -20,9 +20,9 @@ static std::vector<std::string> csvCells(const std::string& line) {
     std::string item;
     std::stringstream ss(line);
     while (std::getline(ss, item, ',')) {
-        const auto first = item.find_first_not_of(" \\t\\r\\n");
+        const auto first = item.find_first_not_of(" \t\r\n");
         if (first == std::string::npos) { cells.emplace_back(); continue; }
-        const auto last = item.find_last_not_of(" \\t\\r\\n");
+        const auto last = item.find_last_not_of(" \t\r\n");
         cells.push_back(item.substr(first, last - first + 1));
     }
     return cells;
