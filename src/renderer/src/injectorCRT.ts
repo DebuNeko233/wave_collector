@@ -127,7 +127,7 @@ export class InjectorCRT {
     const bytes = atob(event.data)
     const increment = (index: number, count: number) => {
       if (!count) return
-      const glow = Math.log1p(count) * 0.38 * cfg.brightness
+      const glow = Math.log1p(count) * 0.38
       this.grid[index] = Math.min(5, this.grid[index] + glow)
     }
     if (event.encoding === 'sparse_u32_u16') {
@@ -156,7 +156,7 @@ export class InjectorCRT {
     return true
   }
   private decay(cfg: InjectorConfig, now = performance.now()) {
-    const dt = this.lastPaint ? Math.max(0, Math.min(10, (now - this.lastPaint) / 1000)) : 0
+    const dt = this.lastPaint ? Math.max(0, (now - this.lastPaint) / 1000) : 0
     this.lastPaint = now
     const factor = Math.exp(-dt / Math.max(0.08, cfg.persistenceSeconds))
     for (let i = 0; i < this.grid.length; i++) this.grid[i] *= factor
@@ -201,7 +201,7 @@ export class InjectorCRT {
     const pixels = this.image.data
     const light = cfg.background === 'white'
     for (let i = 0, j = 0; i < this.grid.length; ++i, j += 4) {
-      const glow = Math.min(1, this.grid[i])
+      const glow = Math.min(1, this.grid[i] * cfg.brightness)
       if (light) {
         pixels[j] = Math.round(255 - 202 * glow)
         pixels[j + 1] = Math.round(255 - 80 * glow)
@@ -214,6 +214,16 @@ export class InjectorCRT {
       pixels[j + 3] = 255
     }
     this.offscreen.getContext('2d')?.putImageData(this.image, 0, 0)
+    ctx.save()
+    ctx.imageSmoothingEnabled = false
+    if (cfg.pointSizePx > 1) {
+      ctx.globalAlpha = .38
+      ctx.filter = `blur(${Math.min(2, (cfg.pointSizePx - 1) * .45)}px)`
+      ctx.drawImage(this.offscreen, 0, 0, width, height)
+      ctx.globalAlpha = 1
+      ctx.filter = 'none'
+    }
     ctx.drawImage(this.offscreen, 0, 0, width, height)
+    ctx.restore()
   }
 }

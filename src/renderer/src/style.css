@@ -150,3 +150,9 @@ button{cursor:pointer}
 @media(max-width:1250px){.implant-mode-note{max-width:160px;overflow:hidden;text-overflow:ellipsis}.scope-toolbar-end{gap:7px}}
 @media(max-width:1100px){.scope-mode{width:214px;flex-basis:214px}.injector-settings-footer{align-items:flex-start;flex-direction:column}}
 @media(max-height:770px){.injector-settings-page{padding-top:18px}.injector-settings-page .split-panel{padding:16px}}
+
+.scope-viewport{position:relative}
+.crt-control-pad{position:absolute;right:14px;bottom:14px;display:grid;grid-template-columns:repeat(4,30px);grid-auto-rows:30px;gap:4px;z-index:1}
+.crt-control-pad button{border:1px solid #415366;background:rgba(13,25,35,.86);border-radius:5px;color:#d4efe1;font-size:16px;cursor:pointer;padding:0}
+.crt-control-pad button:hover{background:#28506a;border-color:#79abc5}
+.crt-updating{position:absolute;left:16px;bottom:13px;color:#c2d4e0;font-size:11px;background:rgba(10,20,30,.8);padding:5px 7px;border-radius:3px;pointer-events:none}

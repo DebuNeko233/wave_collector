@@ -33,7 +33,6 @@ const crt = new InjectorCRT()
 const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0, dropped: 0 })
 const crtFullFrame = ref(false)
 const crtGeneration = ref(0)
-const captureSettings = ref<InjectorConfig | null>(null)
 const crtGeometryKey = computed(() => JSON.stringify([
   injector.xChannel, injector.yChannel, injector.ttlChannel, injector.ttlMode,
   injector.debugCandidate, injector.ttlThresholdV, injector.ttlDelaySamples,
@@ -356,7 +355,6 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       crtFullFrame.value = Boolean(event.crt_density_active)
       crtGeneration.value = 0
       crtReconfiguring.value = false
-      captureSettings.value = { ...injector }
       sessionPath.value = event.folder || ''
       actualRate.value = event.rate || 0
       continuity.value = event.continuity || ''
@@ -400,11 +398,11 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       break
     case 'stopped':
       captured.value = event.captured || 0; written.value = event.written || 0
-      live.value = false; stopping.value = false; captureSettings.value = null
+      live.value = false; stopping.value = false
       log(`写入完成 · ${formatCount(written.value)} 帧`)
       break
     case 'process_exit':
-      live.value = false; stopping.value = false; captureSettings.value = null
+      live.value = false; stopping.value = false
       if (event.code !== 0) log(`采集进程异常结束，代码 ${event.code}`, 'error')
       break
     case 'error':
