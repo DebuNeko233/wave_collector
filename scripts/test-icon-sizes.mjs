@@ -64,3 +64,8 @@ for (const selector of [
 ]) {
   assert.ok(css.includes(selector), 'Scope toolbar missing responsive styling: ' + selector)
 }
+
+assert.doesNotMatch(vue, /有效预览|crtCounts\.hidden|crtCounts\.visible/,
+  'Do not show cumulative TTL statistics in the point-cloud footer')
+assert.ok(vue.includes('activeWindow.pointLimit'))
+assert.ok(vue.includes('activeWindow.windowSeconds'))

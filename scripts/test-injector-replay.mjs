@@ -8,7 +8,7 @@ const root = resolve(import.meta.dirname, '..')
 const bin = join(root, 'resources', 'bin', process.platform === 'win32' ? 'zw_acq.exe' : 'zw_acq')
 const tmp = mkdtempSync(join(tmpdir(), 'zw-crt-replay-'))
 const run = (args, expected = 0) => {
-  const process = spawnSync(bin, args, { encoding: 'utf8', timeout: 20000 })
+  const process = spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 32 * 1024 * 1024 })
   assert.equal(process.status, expected, 'CRT Replay failed: ' + process.stdout + '\n' + process.stderr)
   return process.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line))
 }
@@ -73,6 +73,91 @@ try {
   assert.equal(rasterHits, expectedVisible,
     'Every gated raw sample must contribute exactly once to spatial histogram')
 
+
+
+  // Rolling density snapshots replace the previous raster. Independently
+  // compute every expected retained sample and its pixel from source CSV.
+  const decodeWindow = packet => {
+    assert.ok(packet && packet.window_mode)
+    const raw = Buffer.from(packet.data_base64, 'base64')
+    const dense = packet.encoding.startsWith('dense_')
+    const age = packet.encoding.endsWith('_age8')
+    const step = (dense ? 4 : 8) + (age ? 1 : 0)
+    assert.equal(raw.length % step, 0)
+    if (dense) assert.equal(raw.length, packet.width * packet.height * step)
+    const values = new Map()
+    for (let i = 0; i < raw.length; i += step) {
+      const index = dense ? i / step : raw.readUInt32LE(i)
+      assert.ok(index < packet.width * packet.height)
+      const count = raw.readUInt32LE(i + (dense ? 0 : 4))
+      if (count) values.set(index, count)
+    }
+    assert.equal(values.size, packet.occupied_pixels)
+    assert.equal([...values.values()].reduce((sum,n)=>sum+n,0), packet.in_view_points)
+    assert.ok(packet.in_view_points <= packet.retained_points)
+    return values
+  }
+  const windowArgs = ['--mode','replay-injector','--input',csvPath,
+    '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-ttl','2',
+    '--crt-gate','high','--crt-threshold','2.5',
+    '--crt-width','800','--crt-height','500','--max-packets','2']
+  const eligible = Array.from({ length: 16384 }, (_,i)=>i).filter(i=>i%60>=20)
+  const expectedMap = points => {
+    const pixels = new Map()
+    for (const i of points) {
+      // ADC stores float32, even when CSV contains decimal strings.
+      const x = Math.fround((i % 101) / 100), y = Math.fround((i % 151) / 100)
+      const pixel = Math.floor(250-y*160)*800+Math.floor(400+x*160)
+      pixels.set(pixel,(pixels.get(pixel)||0)+1)
+    }
+    return pixels
+  }
+  const countMode = run([...windowArgs,'--crt-window','count','--crt-points','1000'])
+  const countFinal = countMode.filter(e=>e.type==='crt_density').at(-1)
+  assert.equal(countFinal.processed,16384)
+  assert.equal(countFinal.visible,eligible.length)
+  assert.equal(countFinal.retained_points,1000)
+  assert.deepEqual(decodeWindow(countFinal),expectedMap(eligible.slice(-1000)))
+  const timeMode = run([...windowArgs,'--crt-window','time','--crt-points','20000','--crt-seconds','0.02'])
+  const timeFinal = timeMode.filter(e=>e.type==='crt_density').at(-1)
+  const expectedTime = eligible.filter(i=>i>=16384-2000)
+  assert.equal(timeFinal.retained_points,expectedTime.length)
+  assert.equal(timeFinal.count_limited,false)
+  assert.deepEqual(decodeWindow(timeFinal),expectedMap(expectedTime))
+  const phosphor = run([...windowArgs,'--crt-window','phosphor','--crt-points','1000','--crt-seconds','0.1'])
+  const phFinal = phosphor.filter(e=>e.type==='crt_density').at(-1)
+  assert.ok(phFinal.encoding.endsWith('_age8'))
+  assert.equal(phFinal.retained_points,1000)
+  assert.equal(phFinal.count_limited,true)
+  assert.deepEqual(decodeWindow(phFinal),expectedMap(eligible.slice(-1000)))
+
+  // Ordinary XY needs no TTL channel at all. Hit counts must not saturate at
+  // uint16 when many real sample pairs fall on a single display pixel.
+  const constantFile = join(tmp,'constant_xy.csv')
+  const constantRows = ['timestamp_s,X_V,Y_V']
+  for (let i=0; i<70000; ++i) constantRows.push((i/100000).toFixed(6)+',0,0')
+  writeFileSync(constantFile,constantRows.join('\n')+'\n')
+  const constant = run(['--mode','replay-injector','--input',constantFile,
+    '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-gate','raw',
+    '--crt-window','count','--crt-points','1000000','--max-packets','2'])
+  const constFinal = constant.filter(e=>e.type==='crt_density').at(-1)
+  assert.equal(constFinal.processed,70000)
+  assert.equal(constFinal.retained_points,70000)
+  assert.equal(constFinal.peak_hits,70000)
+  assert.deepEqual([...decodeWindow(constFinal).values()],[70000])
+  // A large simulated source tests the one-million-point capacity in live
+  // monitor mode, not the ADC hardware's physical continuity.
+  const stress = run(['--mode','view','--source','mock','--mask','3','--rate','1000000',
+    '--max-seconds','3','--crt-enabled','1','--crt-x','0','--crt-y','1',
+    '--crt-gate','raw','--crt-window','count','--crt-points','1000000'])
+  const stressFinal = stress.filter(e=>e.type==='crt_density').at(-1)
+  const stressStopped = stress.find(e=>e.type==='stopped')
+  assert.ok(stressFinal.processed>0)
+  assert.equal(stressFinal.retained_points,Math.min(1000000,stressFinal.visible))
+  assert.equal(stressFinal.processed+stressFinal.display_dropped_frames,stressStopped.captured)
+  assert.equal(stressStopped.written,0)
+  decodeWindow(stressFinal)
+  console.log('PASS: exact rolling count/time/age snapshots, TTL gating, two-channel XY, uint32 counts, million-point live window')
 
   const missingFile = join(tmp, 'no_ttl.csv')
   writeFileSync(missingFile, 'timestamp_s,X_V,Y_V\n0.000,1,1\n0.001,2,2\n')
