@@ -50,7 +50,7 @@ const compactControls = [
   ':aria-pressed="scopeDisplay.adjustChannel === ch.id"',
   'class="scope-toolbar-tools"',
   ':icon="Aim"',
-  '@wheel="onScopeWheel"',
+  '@wheel="onPointWheel"',
   'window.addEventListener(\'keydown\', onScopeKeydown)'
 ]
 for (const text of compactControls) {

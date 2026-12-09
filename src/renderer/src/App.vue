@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { ElMessage } from 'element-plus'
 import {
   Monitor, Scissor, DataLine, FolderOpened, VideoPlay, VideoPause,
-  Download, ArrowDown, ArrowUp, Setting, Aim
+  Download, ArrowDown, ArrowUp, Setting, Aim, Delete
 } from '@element-plus/icons-vue'
 import type { AcqEvent, RecordingConfig, ExportConfig } from '../../preload/index'
 import { supportedSampleRates, preferredSampleRate } from './sampleRates'
@@ -895,21 +895,19 @@ async function exportCsv() {
               <div class="scope-toolbar-end">
                 <div v-if="scopeMode === 'xy'" class="xy-pickers">
                   <label class="xy-picker">X
-                    <el-select v-model="xyX" size="small" aria-label="李萨如 X 轴通道">
+                    <el-select v-model="xyX" size="small" :disabled="pointHeld || replaying" aria-label="李萨如 X 轴通道">
                       <el-option v-for="ch in selected" :key="ch.id" :label="`CH${ch.id+1} · ${ch.name}`" :value="ch.id" />
                     </el-select>
                   </label>
                   <label class="xy-picker">Y
-                    <el-select v-model="xyY" size="small" aria-label="李萨如 Y 轴通道">
+                    <el-select v-model="xyY" size="small" :disabled="pointHeld || replaying" aria-label="李萨如 Y 轴通道">
                       <el-option v-for="ch in selected" :key="ch.id" :label="`CH${ch.id+1} · ${ch.name}`" :value="ch.id" />
                     </el-select>
                   </label>
                 </div>
                 <div v-else-if="scopeMode === 'injector'" class="implant-mode-note">
                   <span class="implant-channel-map">X CH{{ injector.xChannel + 1 }} · Y CH{{ injector.yChannel + 1 }} · TTL CH{{ injector.ttlChannel + 1 }}</span>
-                  <el-button link size="small" @click="page = 'settings'">设置</el-button>
-                  <el-button link size="small" :disabled="!bridgeReady || live || replaying" @click="replayExisting">导入回放</el-button>
-                  <el-button v-if="lastReplayPath" link size="small" :disabled="live || replaying" @click="rebuildReplay()">按新设置重绘</el-button>
+                  <el-button link size="small" @click="page = 'settings'">TTL 设置</el-button>
                 </div>
                 <div v-else class="trace-legend" role="group" aria-label="调节通道">
                   <button v-for="ch in selected" :key="ch.id" type="button" class="trace-key"
@@ -920,22 +918,30 @@ async function exportCsv() {
                     <i :style="{ background: ch.color }"></i>{{ ch.name }}
                   </button>
                 </div>
-                <div v-if="scopeMode !== 'injector'" class="scope-toolbar-tools" role="group" aria-label="显示快捷操作">
+                <div class="scope-toolbar-tools" role="group" aria-label="显示快捷操作">
+                  <el-button v-if="isPointMode" size="small" :icon="FolderOpened" title="导入回放"
+                    aria-label="导入回放" :disabled="!bridgeReady || live || replaying" @click="replayExisting" />
+                  <el-button v-if="isPointMode && lastReplayPath && needsReplay" size="small"
+                    :disabled="live || replaying" @click="rebuildReplay()">重绘</el-button>
                   <el-button :icon="Aim" size="small" title="自动适配（A）"
-                    aria-label="自动适配" @click="autoScope" />
-                  <el-button :icon="scopeDisplay.held ? VideoPlay : VideoPause" size="small"
-                    :title="scopeDisplay.held ? '继续画面（空格）' : '暂停画面（空格）'"
-                    :aria-label="scopeDisplay.held ? '继续画面' : '暂停画面'"
-                    @click="scopeDisplay.held = !scopeDisplay.held" />
+                    aria-label="自动适配" :disabled="isPointMode && (pointHeld || replaying)" @click="autoScope" />
+                  <el-button :icon="(isPointMode ? pointHeld : scopeDisplay.held) ? VideoPlay : VideoPause" size="small"
+                    :title="(isPointMode ? pointHeld : scopeDisplay.held) ? '继续画面（空格）' : '暂停画面（空格）'"
+                    :aria-label="(isPointMode ? pointHeld : scopeDisplay.held) ? '继续画面' : '暂停画面'"
+                    @click="isPointMode ? pointHeld = !pointHeld : scopeDisplay.held = !scopeDisplay.held" />
+                  <el-button v-if="isPointMode" :icon="Delete" size="small" title="清屏"
+                    aria-label="清屏" :disabled="replaying" @click="clearPointCloud" />
                 </div>
                 <el-segmented v-model="scopeMode" class="scope-mode" :options="[{ label: '叠加', value: 'overlay' }, { label: '分轨', value: 'stack' }, { label: 'XY', value: 'xy', disabled: selected.length < 2 }, { label: '注入机', value: 'injector' }]" size="small" />
               </div>
             </div>
             <div ref="scopeViewport" class="scope-viewport">
               <canvas ref="scopeCanvas" class="scope-canvas"
-                :title="scopeMode === 'overlay' || scopeMode === 'stack' ? '滚轮缩放时基 · Shift+滚轮平移' : undefined"
-                @wheel="onScopeWheel"></canvas>
-              <div v-if="scopeMode === 'injector'" class="crt-control-pad">
+                :class="{ 'point-canvas': isPointMode }"
+                :title="isPointMode ? '拖动平移 · 滚轮缩放 · Shift/ Ctrl 单轴缩放' : '滚轮缩放时基 · Shift+滚轮平移'"
+                @wheel="onPointWheel" @pointerdown="pointDragStart" @pointermove="pointDragMove"
+                @pointerup="pointDragEnd" @pointercancel="pointDragCancel"></canvas>
+              <div v-if="isPointMode" class="crt-control-pad">
                 <button title="向左平移" @click="panCrt(-48,0)">←</button>
                 <button title="向上平移" @click="panCrt(0,-48)">↑</button>
                 <button title="向下平移" @click="panCrt(0,48)">↓</button>
@@ -944,13 +950,18 @@ async function exportCsv() {
                 <button title="缩小" @click="zoomCrt(0.8)">－</button>
                 <button title="中心回零" @click="resetCrtPosition">⌖</button>
               </div>
-              <span v-if="scopeMode === 'injector' && crtReconfiguring" class="crt-updating">正在更新显示</span>
+              <span v-if="isPointMode && (crtReconfiguring || pointHeld || needsReplay)" class="crt-updating">
+                {{ pointHeld ? '画面暂停' : needsReplay ? '待按新设置重绘' : '正在更新显示' }}
+              </span>
             </div>
             <div class="scope-foot">
-              <span>{{ scopeMode === 'injector' ? `有效预览 ${formatCount(crtCounts.visible)} · 消隐 ${formatCount(crtCounts.hidden)}` : scopeMode === 'xy' ? `${formatCount(xyDisplayCount)} / ${XY_MAX_POINTS} 点（显示上限）` : previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
+              <span :title="isPointMode ? 'TTL 筛选后保留的真实采样对；多个点可能落在同一像素' : undefined">{{ isPointMode ? formatCount(retained.points) + ' / ' + formatCount(activeWindow.pointLimit) + ' 点' : previewFrameCount ? formatCount(previewFrameCount) + ' 点 / 窗口' : '未开始采集' }}</span>
               <span v-if="(scopeMode === 'overlay' || scopeMode === 'stack') && previewFrameCount > 0"
                 class="scope-frame-index" :title="'起始帧 #' + formatCount(previewStart)">#{{ formatCount(previewStart) }}</span>
-              <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)} · 显示遗漏 ${formatCount(crtCounts.dropped)}${crtCounts.saturated ? ' · 密度饱和 ' + formatCount(crtCounts.saturated) : ''}` : scopeMode === 'xy' ? (scopeDisplay.held ? '画面暂停' : '同步点绘') : (scopeDisplay.held ? '画面暂停' : (scopeHasGaps ? '预览窗口有间隔' : '分箱包络') + ' · ' + scopePacketCount + ' 组') }}</span>
+              <span v-if="isPointMode" :title="'屏内 ' + formatCount(retained.inView) + ' 点；像素 ' + formatCount(retained.pixels) + (scopeMode === 'injector' ? '；消隐 ' + formatCount(crtCounts.hidden) + '；未判定 ' + formatCount(crtCounts.unknown) : '')">
+                {{ retained.seconds ? formatDuration(retained.seconds) : '0 s' }} · 屏内 {{ formatCount(retained.inView) }}{{ retained.limited ? ' · 点数受限' : '' }}{{ crtCounts.dropped ? ' · 遗漏 ' + formatCount(crtCounts.dropped) : '' }}
+              </span>
+              <span v-else>{{ scopeDisplay.held ? '画面暂停' : (scopeHasGaps ? '预览窗口有间隔' : '分箱包络') + ' · ' + scopePacketCount + ' 组' }}</span>
             </div>
           </section>
 
@@ -1005,7 +1016,7 @@ async function exportCsv() {
               </div>
             </section>
 
-            <section v-if="scopeMode !== 'injector'" class="settings-group scope-display-settings">
+            <section v-if="!isPointMode" class="settings-group scope-display-settings">
               <div class="group-heading"><h2>示波显示</h2>
                 <el-button link size="small" @click="autoScope">自动适配</el-button>
               </div>
@@ -1038,6 +1049,56 @@ async function exportCsv() {
               <div class="scope-switches">
                 <label><span>网格</span><el-switch v-model="scopeDisplay.showGrid" size="small" /></label>
                 <label><span>暂停画面</span><el-switch v-model="scopeDisplay.held" size="small" /></label>
+              </div>
+            </section>
+
+
+            <section v-else class="settings-group point-settings">
+              <div class="group-heading">
+                <h2>点云显示</h2>
+                <el-button link size="small" :disabled="pointHeld || replaying" @click="autoPointFit">自动适配</el-button>
+              </div>
+              <div class="field"><label>保留方式</label>
+                <el-segmented v-model="activeWindow.windowMode" block :disabled="pointHeld || replaying"
+                  :options="[{ label: '点数', value: 'count' }, { label: '时间', value: 'time' }, { label: '余辉', value: 'phosphor' }]" />
+              </div>
+              <div class="field"><label>点数上限</label>
+                <el-input-number v-model="activeWindow.pointLimit" :min="1000" :max="1000000"
+                  :step="10000" :precision="0" :disabled="pointHeld || replaying" controls-position="right" />
+                <el-slider v-model="activeWindow.pointLimit" :min="1000" :max="1000000" :step="1000"
+                  :show-tooltip="false" :disabled="pointHeld || replaying" />
+              </div>
+              <div v-if="activeWindow.windowMode !== 'count'" class="field"><label>保留时间 (s)</label>
+                <el-input-number v-model="activeWindow.windowSeconds" :min="0.001" :max="60"
+                  :precision="3" :step="0.1" controls-position="right" :disabled="pointHeld || replaying" />
+              </div>
+              <div class="numeric-fields">
+                <div class="field"><label>X 中心 (V)</label>
+                  <el-input-number v-model="activeAppearance.centerXV" :min="-100" :max="100" :step=".05" :precision="4" :disabled="pointHeld || replaying" controls-position="right" />
+                </div>
+                <div class="field"><label>Y 中心 (V)</label>
+                  <el-input-number v-model="activeAppearance.centerYV" :min="-100" :max="100" :step=".05" :precision="4" :disabled="pointHeld || replaying" controls-position="right" />
+                </div>
+                <div class="field"><label>X 比例 (px/V)</label>
+                  <el-input-number v-model="activeAppearance.pixelsPerVX" :min="1" :max="2000" :step="10" :precision="0" :disabled="pointHeld || replaying" controls-position="right" />
+                </div>
+                <div class="field"><label>Y 比例 (px/V)</label>
+                  <el-input-number v-model="activeAppearance.pixelsPerVY" :min="1" :max="2000" :step="10" :precision="0" :disabled="pointHeld || replaying" controls-position="right" />
+                </div>
+              </div>
+              <div class="scope-switches">
+                <label><span>X 反向</span><el-switch v-model="activeAppearance.invertX" size="small" :disabled="pointHeld || replaying" /></label>
+                <label><span>Y 反向</span><el-switch v-model="activeAppearance.invertY" size="small" :disabled="pointHeld || replaying" /></label>
+              </div>
+              <div class="numeric-fields point-appearance">
+                <div class="field"><label>点大小 (px)</label><el-input-number v-model="activeAppearance.pointSizePx" :min="1" :max="5" :precision="0" controls-position="right" /></div>
+                <div class="field"><label>亮度</label><el-input-number v-model="activeAppearance.brightness" :min=".2" :max="3" :step=".1" :precision="1" controls-position="right" /></div>
+                <div v-if="activeWindow.windowMode === 'phosphor'" class="field"><label>余辉衰减 (s)</label><el-input-number v-model="activeAppearance.persistenceSeconds" :min=".1" :max="15" :step=".1" :precision="1" controls-position="right" /></div>
+                <div class="field"><label>背景</label><el-segmented v-model="activeAppearance.background" block :options="[{ label: '深色', value: 'dark' }, { label: '白色', value: 'white' }]" /></div>
+              </div>
+              <div class="scope-switches">
+                <label><span>冻结画面</span><el-switch v-model="pointHeld" size="small" /></label>
+                <el-button link size="small" :disabled="replaying" @click="clearPointCloud">清屏</el-button>
               </div>
             </section>
 
@@ -1127,7 +1188,7 @@ async function exportCsv() {
         <div class="injector-settings-footer">
           <span>TTL 诊断候选不代表工艺合格</span>
           <div class="injector-footer-actions">
-            <el-button @click="resetInjectorView">清除余辉</el-button>
+            <el-button @click="scopeMode = 'injector'; clearPointCloud()">清屏</el-button>
             <el-button type="primary" @click="scopeMode = 'injector'; page = 'capture'">返回注入机显示</el-button>
           </div>
         </div>

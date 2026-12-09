@@ -197,3 +197,12 @@ button{cursor:pointer}
   .scope-toolbar-end .scope-mode{margin-left:auto;flex:0 0 214px;width:214px}
   .trace-legend{flex-wrap:wrap}
 }
+
+.point-settings .numeric-fields{gap:8px 10px}
+.point-settings .point-appearance{margin-top:12px}
+.point-settings .el-slider{margin:0 6px 0 4px;height:24px}
+.point-settings .group-heading .el-button{height:24px;margin-bottom:11px}
+.point-canvas{cursor:grab;touch-action:none}
+.point-canvas:active{cursor:grabbing}
+.scope-toolbar-tools>.el-button:not(.is-disabled):not(.is-link){flex-shrink:0}
+.scope-toolbar-tools>.el-button:not(:has(.el-icon)){width:auto;padding:0 7px}
