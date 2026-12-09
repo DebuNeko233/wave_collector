@@ -8,6 +8,10 @@ import {
 import type { AcqEvent, RecordingConfig, ExportConfig } from '../../preload/index'
 import { supportedSampleRates, preferredSampleRate } from './sampleRates'
 import { InjectorCRT, injectorDefaults, type InjectorConfig } from './injectorCRT'
+import {
+  ScopeHistory, defaultScopeDisplay, TIME_DIV_SECONDS, VOLTS_DIV,
+  scopeWindow, projectEnvelope, autoVoltsPerDiv, scopeY
+} from './scopeDisplay'
 
 type Channel = { id: number; enabled: boolean; name: string; color: string }
 type LogLevel = 'info' | 'warn' | 'error'
@@ -129,6 +133,31 @@ const statusTone = computed(() => stopping.value ? 'busy' : live.value ? 'active
 const previewFrameCount = ref(0)
 const previewStart = ref(0)
 const preview = ref<[number, number][][]>([])
+const scopeHistory = new ScopeHistory(180)
+const scopeDisplay = reactive(defaultScopeDisplay())
+const scopePacketCount = ref(0)
+const scopeHasGaps = ref(false)
+const timeDivOptions = TIME_DIV_SECONDS.map(value => ({
+  value, label: value === 0 ? '自动' : formatDuration(value) + '/格'
+}))
+const voltageDivOptions = VOLTS_DIV.map(value => ({
+  value, label: value === 0 ? '自动' : (value < 1 ?
+    Number((value * 1000).toFixed(3)) + ' mV/格' : value + ' V/格')
+}))
+function autoScope() {
+  scopeDisplay.secondsPerDiv = 0
+  scopeDisplay.horizontalShiftDiv = 0
+  for (let id = 0; id < 4; id++) {
+    scopeDisplay.voltsPerDiv[id] = 0
+    scopeDisplay.centerVolts[id] = 0
+  }
+  scheduleDraw()
+}
+function clearScope() {
+  scopeHistory.clear()
+  scopePacketCount.value = 0
+  scopeHasGaps.value = false
+}
 let previewChannels: number[] = []
 let unsubscribe: (() => void) | undefined
 let resizeObserver: ResizeObserver | undefined
@@ -173,9 +202,15 @@ function drawXY(ctx: CanvasRenderingContext2D, left: number, right: number, top:
   let peak = .0005
   for (let i = 0; i < xyCount; ++i) {
     const p = ((first + i) % XY_MAX_POINTS) * 2
-    peak = Math.max(peak, Math.abs(xyRing[p]), Math.abs(xyRing[p + 1]))
+    peak = Math.max(peak,
+      Math.abs(xyRing[p] - scopeDisplay.centerVolts[xyX.value]),
+      Math.abs(xyRing[p + 1] - scopeDisplay.centerVolts[xyY.value]))
   }
-  const scale = Math.min(width, height) * .44 / peak
+  const autoScale = Math.min(width, height) * .44 / peak
+  const divX = scopeDisplay.voltsPerDiv[xyX.value]
+  const divY = scopeDisplay.voltsPerDiv[xyY.value]
+  const scaleX = divX > 0 ? width / (10 * divX) : autoScale
+  const scaleY = divY > 0 ? height / (8 * divY) : autoScale
   ctx.strokeStyle = 'rgba(112,159,189,.34)'
   ctx.lineWidth = 1
   ctx.beginPath()
@@ -187,7 +222,10 @@ function drawXY(ctx: CanvasRenderingContext2D, left: number, right: number, top:
   ctx.fillStyle = '#6ceac6'; ctx.globalAlpha = .68
   for (let i = 0; i < xyCount; ++i) {
     const p = ((first + i) % XY_MAX_POINTS) * 2
-    ctx.fillRect(cx + xyRing[p] * scale - .8, cy - xyRing[p + 1] * scale - .8, 1.6, 1.6)
+    ctx.fillRect(
+      cx + (xyRing[p] - scopeDisplay.centerVolts[xyX.value]) * scaleX - .8,
+      cy - (xyRing[p + 1] - scopeDisplay.centerVolts[xyY.value]) * scaleY - .8,
+      1.6, 1.6)
   }
   ctx.restore()
 }
