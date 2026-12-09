@@ -178,7 +178,7 @@ struct Segment {
     uint64_t startIndex = 0;
     uint64_t count = 0;
 };
-struct Block { uint64_t start = 0; size_t frames = 0; std::vector<float> data; };
+struct Block { uint64_t start = 0; size_t frames = 0; std::uint64_t crtGeneration = 0; std::vector<float> data; };
 class BlockQueue {
     std::mutex mu_; std::condition_variable hasItems_, hasRoom_;
     std::vector<Block> queue_;
@@ -271,6 +271,28 @@ static void preview(const Block& b, int mask, double rate, int ttlChannel, int t
     send(o.str() + "]}");
 }
 #include "crt_density.h"
+
+// Only the display worker reconfigures. Recording and SDK state never change.
+struct CrtLiveControl {
+    std::mutex mutex;
+    CrtConfig config;
+    std::uint64_t generation = 0;
+};
+static CrtConfig crtFromCommand(const std::string& line) {
+    std::istringstream stream(line.substr(4));
+    std::vector<std::string> values{"zw_acq"};
+    std::string token;
+    while (stream >> token) {
+        values.push_back(token);
+        if (values.size() > 50) throw std::runtime_error("CRT command too long");
+    }
+    std::vector<char*> argv;
+    for (auto& v : values) argv.push_back(v.data());
+    Args cfg(static_cast<int>(argv.size()), argv.data());
+    const CrtConfig next = crtConfiguration(cfg);
+    if (!next.enabled) throw std::runtime_error("Live CRT command requires --crt-enabled 1");
+    return next;
+}
 
 static void writeMetadata(const fs::path& folder, const std::string& source, const std::string& continuity,
                           const std::vector<std::string>& names, int mask, double requested, double actual,
@@ -384,24 +406,45 @@ static int record(const Args& args) {
     std::unique_ptr<BlockQueue> crtQueue;
     std::thread crtWorker;
     std::atomic<uint64_t> crtDropped{0};
+    CrtLiveControl crtLive;
+    crtLive.config = crtConfig;
     if (crtConfig.enabled) {
         crtQueue = std::make_unique<BlockQueue>(32);
         crtWorker = std::thread([&]() {
             try {
-                CrtDensity density(crtConfig, mask);
+                std::uint64_t generation = 0;
+                auto density = std::make_unique<CrtDensity>(crtConfig, mask);
                 auto lastEmission = Clock::now();
                 Block next;
                 while (crtQueue->pop(next)) {
-                    density.add(next);
+                    CrtConfig newer;
+                    std::uint64_t latest;
+                    {
+                        std::lock_guard lock(crtLive.mutex);
+                        latest = crtLive.generation;
+                        if (latest != generation) newer = crtLive.config;
+                    }
+                    if (latest != generation) {
+                        generation = latest;
+                        density = std::make_unique<CrtDensity>(newer, mask);
+                        // Never combine bins from different X/Y calibration or TTL gate.
+                        send("{\"type\":\"crt_reconfigured\",\"generation\":" +
+                             std::to_string(generation) + "}");
+                    }
+                    if (next.crtGeneration != generation) {
+                        crtDropped.fetch_add(next.frames);
+                        continue;
+                    }
+                    density->add(next);
                     const auto now = Clock::now();
-                    if (now - lastEmission >= std::chrono::milliseconds(100)) {
-                        density.dropped(crtDropped.exchange(0));
-                        send(density.packet());
+                    if (now - lastEmission >= std::chrono::milliseconds(125)) {
+                        density->dropped(crtDropped.load());
+                        send(density->packet(false, generation));
                         lastEmission = now;
                     }
                 }
-                density.dropped(crtDropped.exchange(0));
-                send(density.packet(true));
+                density->dropped(crtDropped.load());
+                send(density->packet(true, generation));
             } catch (const std::exception& ex) {
                 send(err(std::string("CRT display worker stopped: ") + ex.what()));
             }
@@ -411,7 +454,27 @@ static int record(const Args& args) {
          ",\"source\":" + quoted(device->source()) + ",\"continuity\":" + quoted(device->continuity()) +
          ",\"crt_density_active\":" + std::string(crtConfig.enabled ? "true" : "false") + "}");
     // Process exit terminates the detached stdin monitor; it never touches device state.
-    std::thread([] { std::string line; while (std::getline(std::cin, line)) if (line == "stop") { shouldStop = true; break; } }).detach();
+    std::thread([&crtLive, &crtConfig, mask] {
+        std::string line;
+        while (std::getline(std::cin, line)) {
+            if (line == "stop") { shouldStop = true; break; }
+            if (line.rfind("crt ", 0) != 0 || !crtConfig.enabled) continue;
+            try {
+                const auto next = crtFromCommand(line);
+                auto enabled = channelsFromMask(mask);
+                if (std::find(enabled.begin(), enabled.end(), next.xChannel) == enabled.end() ||
+                    std::find(enabled.begin(), enabled.end(), next.yChannel) == enabled.end() ||
+                    (next.gate != "raw" &&
+                     std::find(enabled.begin(), enabled.end(), next.ttlChannel) == enabled.end()))
+                    throw std::runtime_error("CRT input channels must be enabled");
+                std::lock_guard lock(crtLive.mutex);
+                crtLive.config = next;
+                ++crtLive.generation;
+            } catch (const std::exception& ex) {
+                send(err(std::string("CRT display setting rejected: ") + ex.what()));
+            }
+        }
+    }).detach();
     uint64_t frames = 0; auto lastPreview = Clock::now(); auto lastProgress = lastPreview;
     auto started = Clock::now();
     try {
@@ -422,7 +485,13 @@ static int record(const Args& args) {
             // Validate data before queue; a broken buffer must not be recorded as valid.
             if (b.data.size() != b.frames * ch.size()) throw std::runtime_error("Device buffer length mismatch");
             frames += b.frames;
-            if (crtQueue && !crtQueue->tryPush(b)) crtDropped.fetch_add(b.frames);
+            if (crtQueue) {
+                {
+                    std::lock_guard lock(crtLive.mutex);
+                    b.crtGeneration = crtLive.generation;
+                }
+                if (!crtQueue->tryPush(b)) crtDropped.fetch_add(b.frames);
+            }
             auto now = Clock::now();
             if (now - lastPreview >= std::chrono::milliseconds(100)) {
                 preview(b, mask, rate, displayTTLChannel, displayTTLDelay);
@@ -432,7 +501,10 @@ static int record(const Args& args) {
             if (now - lastProgress >= std::chrono::seconds(1)) {
                 std::ostringstream o;
                 o << "{\"type\":\"stats\",\"captured\":" << frames << ",\"written\":" << written.load()
-                  << ",\"pending_blocks\":" << queue.size() << ",\"elapsed_s\":"
+                  << ",\"pending_blocks\":" << queue.size()
+                  << ",\"display_pending_blocks\":" << (crtQueue ? crtQueue->size() : 0)
+                  << ",\"display_dropped_frames\":" << crtDropped.load()
+                  << ",\"elapsed_s\":"
                   << std::fixed << std::setprecision(2) << std::chrono::duration<double>(now-started).count() << '}';
                 send(o.str()); lastProgress = now;
             }
