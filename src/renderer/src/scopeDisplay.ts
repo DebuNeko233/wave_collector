@@ -164,9 +164,18 @@ export function projectPlateaus(slices: readonly TimeSlice[], channel: number,
     const channelIndex = slice.channels.indexOf(channel)
     if (channelIndex === -1) continue
     const bins = slice.data[channelIndex]
+    let run: ScopePlateau | null = null
+    const flush = () => {
+      // Subpixel plateaus are already represented by the min/max envelope.
+      if (run && run.x1 - run.x0 >= .65) segments.push(run)
+      run = null
+    }
     for (let b = 0; b < bins.length; b++) {
       const [low, high] = bins[b]
-      if (high - low > flatToleranceVolts) continue
+      if (high - low > flatToleranceVolts) {
+        flush()
+        continue
+      }
       // Match the integer boundaries used in C++'s preview() binning.
       const sampleStart = slice.start + Math.floor(b * slice.frames / bins.length)
       const sampleEnd = slice.start + Math.max(
@@ -176,8 +185,16 @@ export function projectPlateaus(slices: readonly TimeSlice[], channel: number,
       const x0 = Math.max(0, (Math.max(sampleStart, view.left) - view.left) / span * count)
       const x1 = Math.min(count, (Math.min(sampleEnd, view.right) - view.left) / span * count)
       if (x1 <= x0) continue
-      segments.push({ x0, x1, volts: (low + high) / 2 })
+      const volts = (low + high) / 2
+      if (run && Math.abs(run.x1 - x0) <= 1e-6 &&
+          Math.abs(run.volts - volts) <= flatToleranceVolts) {
+        run.x1 = x1
+      } else {
+        flush()
+        run = { x0, x1, volts }
+      }
     }
+    flush()
   }
   return segments
 }
