@@ -284,7 +284,7 @@ static CrtConfig crtFromCommand(const std::string& line) {
     std::string token;
     while (stream >> token) {
         values.push_back(token);
-        if (values.size() > 50) throw std::runtime_error("CRT command too long");
+        if (values.size() > 80) throw std::runtime_error("CRT command too long");
     }
     std::vector<char*> argv;
     for (auto& v : values) argv.push_back(v.data());
@@ -436,7 +436,7 @@ static int record(const Args& args, bool displayOnly = false) {
         crtWorker = std::thread([&]() {
             try {
                 std::uint64_t generation = 0;
-                auto density = std::make_unique<CrtDensity>(crtConfig, mask);
+                auto density = std::make_unique<CrtDensity>(crtConfig, mask, rate);
                 auto lastEmission = Clock::now();
                 auto lastScopePreview = lastEmission;
                 auto lastMetrics = lastEmission;
@@ -451,10 +451,11 @@ static int record(const Args& args, bool displayOnly = false) {
                     }
                     if (latest != generation) {
                         generation = latest;
-                        density = std::make_unique<CrtDensity>(newer, mask);
+                        if (!density->reconfigure(newer))
+                            density = std::make_unique<CrtDensity>(newer, mask, rate);
                         // Never combine bins from different X/Y calibration or TTL gate.
                         send("{\"type\":\"crt_reconfigured\",\"generation\":" +
-                             std::to_string(generation) + "}");
+                             std::to_string(generation) + ",\"request_id\":" + std::to_string(newer.requestId) + "}");
                     }
                     if (next.crtGeneration != generation) {
                         // Old mapped frames are deliberately discarded on a user

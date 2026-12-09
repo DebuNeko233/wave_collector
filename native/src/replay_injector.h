@@ -160,7 +160,7 @@ static int replayInjector(const Args& args) {
         }
         emitReplayStart(schema.sampleRateHz, mask, schema.count, ttlChannel, "csv", crt.enabled);
         std::unique_ptr<CrtDensity> density;
-        if (crt.enabled) density = std::make_unique<CrtDensity>(crt, mask);
+        if (crt.enabled) density = std::make_unique<CrtDensity>(crt, mask, schema.sampleRateHz);
         std::ifstream in(input);
         std::string line;
         std::getline(in, line);
@@ -212,7 +212,7 @@ static int replayInjector(const Args& args) {
     const auto chooseEvery = std::max<std::uint64_t>(1, (blocks + maxPackets - 1) / maxPackets);
     emitReplayStart(rate, mask, total, ttlChannel, "zwraw", crt.enabled);
     std::unique_ptr<CrtDensity> density;
-    if (crt.enabled) density = std::make_unique<CrtDensity>(crt, mask);
+    if (crt.enabled) density = std::make_unique<CrtDensity>(crt, mask, rate);
     std::uint64_t index = 0, blockIndex = 0;
     for (const auto& file : files) {
         std::ifstream in(file.path, std::ios::binary);

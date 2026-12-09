@@ -21,6 +21,13 @@ struct CrtConfig {
     int width = 800, height = 500;
     // unverified, high, low, raw, pulse. "raw" must be explicitly requested.
     std::string gate = "unverified";
+    // "legacy" retains the old delta protocol for compatibility with existing CLI tests.
+    // The UI always uses an exact, bounded sliding window.
+    std::string window = "legacy";
+    std::uint32_t pointLimit = 100000;
+    double windowSeconds = 2.5;
+    std::uint64_t clearToken = 0;
+    std::uint64_t requestId = 0;
 };
 static double crtNumber(const Args& a, const char* key, double fallback, double lo, double hi) {
     const auto v = a.get(key);
@@ -51,6 +58,13 @@ static CrtConfig crtConfiguration(const Args& a) {
     c.invertX = static_cast<int>(a.integer("--crt-invert-x", 0, 0, 1));
     c.invertY = static_cast<int>(a.integer("--crt-invert-y", 0, 0, 1));
     c.gate = a.get("--crt-gate", "unverified");
+    c.window = a.get("--crt-window", "legacy");
+    if (c.window != "legacy" && c.window != "count" && c.window != "time" && c.window != "phosphor")
+        throw std::runtime_error("Invalid point cloud window");
+    c.pointLimit = static_cast<std::uint32_t>(a.integer("--crt-points", 100000, 1000, 1000000));
+    c.windowSeconds = crtNumber(a, "--crt-seconds", 2.5, 0.001, 60);
+    c.clearToken = static_cast<std::uint64_t>(a.integer("--crt-clear", 0, 0, 2147483647));
+    c.requestId = static_cast<std::uint64_t>(a.integer("--crt-request", 0, 0, 2147483647));
     if (c.gate != "unverified" && c.gate != "high" && c.gate != "low" &&
         c.gate != "raw" && c.gate != "pulse")
         throw std::runtime_error("Invalid CRT TTL gate");
@@ -92,10 +106,63 @@ class CrtDensity {
     std::uint64_t input_ = 0, visible_ = 0, hidden_ = 0, unknown_ = 0;
     std::uint64_t invalid_ = 0, outside_ = 0, saturated_ = 0;
     std::uint64_t dropped_ = 0;
+
+    // Bounded retained valid samples, including clipped ones. Every entry counts
+    // towards N even if it lies outside the chosen display coordinate range.
+    // The native engine keeps raw X/Y so display calibration can be changed
+    // without pretending older points belonged to the new coordinate mapping.
+    struct Point { std::uint64_t sample; float x, y; std::uint32_t pixel; };
+    static constexpr std::uint32_t Outside = UINT32_MAX;
+    static constexpr std::size_t MaxPoints = 1000000;
+    std::vector<Point> ring_;
+    std::size_t head_ = 0, size_ = 0;
+    std::vector<std::uint32_t> counts_;
+    std::uint64_t latestSample_ = 0;
+    double rate_ = 1.0;
+    bool cappedByCount_ = false;
+    bool rolling() const { return c_.window != "legacy"; }
+    const Point& oldest() const { return ring_[head_]; }
+    std::uint32_t pixel(float x, float y) const {
+        const double u = c_.width / 2.0 + (c_.invertX ? -1.0 : 1.0) * (double(x) - c_.centerX) * c_.pxX;
+        const double v = c_.height / 2.0 - (c_.invertY ? -1.0 : 1.0) * (double(y) - c_.centerY) * c_.pxY;
+        if (!std::isfinite(u) || !std::isfinite(v) ||
+            u < 0 || u >= c_.width || v < 0 || v >= c_.height) return Outside;
+        return static_cast<std::uint32_t>(v) * c_.width + static_cast<std::uint32_t>(u);
+    }
+    void evict() {
+        if (!size_) return;
+        const auto p = oldest().pixel;
+        if (p != Outside) --counts_[p];
+        head_ = (head_ + 1) % MaxPoints;
+        --size_;
+    }
+    std::uint64_t ageLimit() const {
+        return static_cast<std::uint64_t>(std::max(1.0, std::ceil(c_.windowSeconds * rate_)));
+    }
+    void expire(std::uint64_t now) {
+        if (!rolling()) return;
+        if (c_.window != "count") {
+            const auto duration = ageLimit();
+            while (size_ && now >= oldest().sample && now - oldest().sample >= duration) evict();
+            if (size_ < c_.pointLimit) cappedByCount_ = false;
+        }
+        while (size_ > c_.pointLimit) { evict(); cappedByCount_ = true; }
+    }
+    void retain(float x, float y, std::uint64_t sample, std::uint32_t pos) {
+        if (size_ >= c_.pointLimit) { evict(); cappedByCount_ = true; }
+        ring_[(head_ + size_) % MaxPoints] = {sample, x, y, pos};
+        ++size_;
+        if (pos != Outside) ++counts_[pos];
+    }
 public:
-    explicit CrtDensity(CrtConfig c, int mask) : c_(std::move(c)),
+    explicit CrtDensity(CrtConfig c, int mask, double rate = 1.0) : c_(std::move(c)),
         channels_(channelsFromMask(mask)),
-        bins_(static_cast<std::size_t>(c_.width) * c_.height, 0) {
+        bins_(static_cast<std::size_t>(c_.width) * c_.height, 0),
+        rate_(rate > 0 ? rate : 1.0) {
+        if (rolling()) {
+            ring_.resize(MaxPoints);
+            counts_.resize(static_cast<std::size_t>(c_.width) * c_.height, 0);
+        }
         for (std::size_t j = 0; j < channels_.size(); ++j) {
             if (channels_[j] == c_.xChannel) xi_ = static_cast<int>(j);
             if (channels_[j] == c_.yChannel) yi_ = static_cast<int>(j);
@@ -103,6 +170,26 @@ public:
         }
         if (xi_ < 0 || yi_ < 0)
             throw std::runtime_error("CRT X/Y channels are not enabled");
+    }
+    // Change geometry/window without losing retained raw coordinates; a changed
+    // input pair, TTL interpretation, or explicit clear requires a new history.
+    bool reconfigure(const CrtConfig& next) {
+        if (!rolling() || next.window == "legacy" || c_.xChannel != next.xChannel ||
+            c_.yChannel != next.yChannel || c_.gate != next.gate ||
+            (c_.gate != "raw" && (c_.ttlChannel != next.ttlChannel ||
+             c_.delay != next.delay || c_.threshold != next.threshold)) ||
+            c_.clearToken != next.clearToken) return false;
+        c_ = next;
+        counts_.assign(static_cast<std::size_t>(c_.width) * c_.height, 0);
+        // Rebuild first so evictions always decrement the correct projection.
+        for (std::size_t i = 0; i < size_; ++i) {
+            auto& p = ring_[(head_ + i) % MaxPoints];
+            p.pixel = pixel(p.x, p.y);
+            if (p.pixel != Outside) ++counts_[p.pixel];
+        }
+        cappedByCount_ = false;
+        expire(latestSample_);
+        return true;
     }
     void dropped(std::uint64_t frames) { dropped_ = frames; }
     std::uint64_t processed() const { return input_; }
@@ -120,6 +207,7 @@ public:
         const auto stride = channels_.size();
         for (std::size_t i = 0; i < b.frames; ++i) {
             ++input_;
+            latestSample_ = b.start + i;
             const float x = b.data[i * stride + xi_];
             const float y = b.data[i * stride + yi_];
             if (!std::isfinite(x) || !std::isfinite(y)) { ++invalid_; continue; }
@@ -141,6 +229,12 @@ public:
             }
             if (!show) { ++hidden_; continue; }
             ++visible_;
+            if (rolling()) {
+                const auto pos = pixel(x, y);
+                if (pos == Outside) ++outside_;
+                retain(x, y, latestSample_, pos);
+                continue;
+            }
             const double u = c_.width / 2.0 +
                 (c_.invertX ? -1.0 : 1.0) * (static_cast<double>(x) - c_.centerX) * c_.pxX;
             const double v = c_.height / 2.0 -
@@ -156,8 +250,49 @@ public:
             if (count != UINT16_MAX) ++count;
             else ++saturated_; // Pixel hit count saturated; geometry still present.
         }
+        // Expire using the latest captured frame, including TTL blanked frames.
+        expire(latestSample_);
+    }
+    std::string windowPacket(bool final, std::uint64_t generation) {
+        std::size_t occupied = 0;
+        std::uint64_t inView = 0;
+        std::uint32_t peak = 0;
+        for (auto count : counts_) if (count) { ++occupied; inView += count; peak = std::max(peak, count); }
+        const bool dense = occupied * 8 > counts_.size() * 4;
+        std::vector<std::uint8_t> bytes;
+        bytes.reserve(dense ? counts_.size() * 4 : occupied * 8);
+        const auto put32 = [&](std::uint32_t v) {
+            for (int shift = 0; shift < 32; shift += 8)
+                bytes.push_back(static_cast<std::uint8_t>(v >> shift));
+        };
+        for (std::size_t i = 0; i < counts_.size(); ++i) {
+            const auto count = counts_[i];
+            if (dense) put32(count);
+            else if (count) { put32(static_cast<std::uint32_t>(i)); put32(count); }
+        }
+        const double span = size_ ? (double(latestSample_ - oldest().sample) + 1.0) / rate_ : 0.0;
+        // Instantaneous snapshot, not additive: the renderer must replace its grid.
+        std::ostringstream o;
+        o << "{\"type\":\"crt_density\",\"generation\":" << generation
+          << ",\"request_id\":" << c_.requestId
+          << ",\"width\":" << c_.width << ",\"height\":" << c_.height
+          << ",\"encoding\":\"" << (dense ? "dense_u32" : "sparse_u32_u32") << "\""
+          << ",\"data_base64\":\"" << crtBase64(bytes) << "\""
+          << ",\"window_mode\":\"" << c_.window << "\""
+          << ",\"retained_points\":" << size_ << ",\"in_view_points\":" << inView
+          << ",\"occupied_pixels\":" << occupied << ",\"peak_hits\":" << peak
+          << ",\"point_limit\":" << c_.pointLimit
+          << ",\"coverage_s\":" << std::setprecision(9) << span
+          << ",\"count_limited\":" << (cappedByCount_ && c_.window != "count" ? "true" : "false")
+          << ",\"processed\":" << input_ << ",\"visible\":" << visible_
+          << ",\"blanked\":" << hidden_ << ",\"unknown\":" << unknown_
+          << ",\"invalid\":" << invalid_ << ",\"out_of_range\":" << outside_
+          << ",\"saturated_hits\":0,\"display_dropped_frames\":" << dropped_
+          << ",\"final\":" << (final ? "true" : "false") << '}';
+        return o.str();
     }
     std::string packet(bool final = false, std::uint64_t generation = 0) {
+        if (rolling()) return windowPacket(final, generation);
         // Adaptive lossless binary transport for uint16 per-pixel DELTA hit counts.
         // Either [uint32 index, uint16 count] pairs or full uint16 array.
         const bool dense = touched_.size() * 6 >
