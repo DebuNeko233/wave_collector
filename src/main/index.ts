@@ -165,7 +165,7 @@ app.whenReady().then(() => {
     return { rates: cap.rates_hz as number[], recommended: cap.recommended_hz as number,
       note: cap.note as string }
   })
-  ipcMain.handle('acq:record', async (_, cfg: RecordingConfig) => {
+  const beginAcquisition = async (cfg: RecordingConfig, displayOnly: boolean) => {
     if (recorder || recording) throw new Error('已有采集进程运行中')
     const exe = nativePath()
     if (!existsSync(exe)) throw new Error('原生程序未编译，请运行 pnpm build:native')
@@ -174,11 +174,14 @@ app.whenReady().then(() => {
     const names = cfg.names
     if (!Array.isArray(names) || names.length !== 4 || names.some(s => typeof s !== 'string' || !s.trim() || s.length > 60 || s.includes('|')))
       throw new Error('请设置四个有效的通道名称，不能使用 |')
-    const args = ['--mode', 'record', '--source', cfg.source, '--output', requirePath(cfg.output,'保存目录'),
-      '--mask', String(numeric(cfg.mask, 1, 15, '通道')), '--rate', String(numeric(cfg.rate, 100, 1000000000, '采样率')),
-      '--segment-seconds', String(numeric(cfg.segmentSeconds, 1, 3600,'分段秒数')),
-      '--segment-mb', String(numeric(cfg.segmentMb, 1, 4096,'分段大小')),
+    const args = ['--mode', displayOnly ? 'view' : 'record', '--source', cfg.source,
+      '--mask', String(numeric(cfg.mask, 1, 15, '通道')),
+      '--rate', String(numeric(cfg.rate, 100, 1000000000, '采样率')),
       '--unit', cfg.unit, '--names', names.join('|')]
+    if (!displayOnly) args.push(
+      '--output', requirePath(cfg.output, '保存目录'),
+      '--segment-seconds', String(numeric(cfg.segmentSeconds, 1, 3600, '分段秒数')),
+      '--segment-mb', String(numeric(cfg.segmentMb, 1, 4096, '分段大小')))
     if (cfg.injector) {
       args.push('--display-ttl-channel', String(numeric(cfg.injector.ttlChannel, 0, 3, 'TTL 模拟通道')))
       args.push('--display-ttl-delay', String(numeric(cfg.injector.ttlDelaySamples, -2048, 2048, 'TTL 样本偏移')))
@@ -191,7 +194,7 @@ app.whenReady().then(() => {
     recording = true
     event({ type: 'connecting' })
     parseLines(child, payload => {
-      if (payload.type === 'started' && cfg.injector && typeof payload.folder === 'string') {
+      if (!displayOnly && payload.type === 'started' && cfg.injector && typeof payload.folder === 'string') {
         try {
           // Sidecar is a snapshot of display-only settings; do not modify .zwraw.
           writeFileSync(path.join(payload.folder, 'crt_display_settings.json'),
@@ -217,7 +220,9 @@ app.whenReady().then(() => {
       if (quitting) app.quit()
     })
     return { started: true }
-  })
+  }
+  ipcMain.handle('acq:record', (_, cfg: RecordingConfig) => beginAcquisition(cfg, false))
+  ipcMain.handle('acq:display', (_, cfg: RecordingConfig) => beginAcquisition(cfg, true))
   ipcMain.handle('acq:crt-update', async (_, cfg: CrtRunConfig) => {
     if (!recording || !recorder || !recorder.stdin.writable)
       throw new Error('没有正在运行的采集进程')
