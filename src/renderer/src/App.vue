@@ -34,11 +34,28 @@ const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0, d
 const crtFullFrame = ref(false)
 const crtGeneration = ref(0)
 const captureSettings = ref<InjectorConfig | null>(null)
-const geometryChanged = computed(() => captureSettings.value !== null &&
-  ['xChannel','yChannel','ttlChannel','ttlMode','debugCandidate','ttlThresholdV',
-   'ttlDelaySamples','centerXV','centerYV','pixelsPerVX','pixelsPerVY',
-   'invertX','invertY'].some(key =>
-    injector[key as keyof InjectorConfig] !== captureSettings.value?.[key as keyof InjectorConfig]))
+const crtGeometryKey = computed(() => JSON.stringify([
+  injector.xChannel, injector.yChannel, injector.ttlChannel, injector.ttlMode,
+  injector.debugCandidate, injector.ttlThresholdV, injector.ttlDelaySamples,
+  injector.centerXV, injector.centerYV, injector.pixelsPerVX, injector.pixelsPerVY,
+  injector.invertX, injector.invertY
+]))
+const crtReconfiguring = ref(false)
+let crtChangeTimer: ReturnType<typeof setTimeout> | undefined
+function panCrt(dx: number, dy: number) {
+  const xsign = injector.invertX ? -1 : 1
+  const ysign = injector.invertY ? -1 : 1
+  injector.centerXV = Number((injector.centerXV - dx / (xsign * injector.pixelsPerVX)).toFixed(4))
+  injector.centerYV = Number((injector.centerYV + dy / (ysign * injector.pixelsPerVY)).toFixed(4))
+}
+function zoomCrt(factor: number) {
+  injector.pixelsPerVX = Math.min(2000, Math.max(1, Math.round(injector.pixelsPerVX * factor)))
+  injector.pixelsPerVY = Math.min(2000, Math.max(1, Math.round(injector.pixelsPerVY * factor)))
+}
+function resetCrtPosition() {
+  injector.centerXV = 0
+  injector.centerYV = 0
+}
 const ttlReady = computed(() => {
   const ids = [injector.xChannel, injector.yChannel, injector.ttlChannel]
   const mask = previewSourceMask.value ?? selectedMask.value
@@ -338,6 +355,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       live.value = true; stopping.value = false; errorText.value = ''
       crtFullFrame.value = Boolean(event.crt_density_active)
       crtGeneration.value = 0
+      crtReconfiguring.value = false
       captureSettings.value = { ...injector }
       sessionPath.value = event.folder || ''
       actualRate.value = event.rate || 0
@@ -353,11 +371,13 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       break
     case 'crt_reconfigured':
       crtGeneration.value = event.generation ?? (crtGeneration.value + 1)
+      crtReconfiguring.value = false
       crt.reset()
       syncInjectorStats()
       scheduleDraw()
       break
     case 'crt_density':
+      if (crtReconfiguring.value || (event.generation ?? 0) !== crtGeneration.value) break
       if (event.data_base64 && crt.ingestDensity({
         ...event, data: event.data_base64
       }, injector)) {
@@ -399,10 +419,26 @@ watch([rates, selectedMask], () => {
   if (!live.value && rates.value.length && !rates.value.includes(form.rate)) form.rate = preferredSampleRate(rates.value)
 }, { immediate: true })
 watch([scopeMode, () => form.unit, selectedMask], scheduleDraw)
-watch(injector, () => {
+// Geometry/TTL changes invalidate old pixel locations. Presentation-only
+// brightness, persistence, size and background never clear existing points.
+watch(crtGeometryKey, () => {
   resetInjectorView()
+  if (live.value && crtFullFrame.value) {
+    crtReconfiguring.value = true
+    if (crtChangeTimer) clearTimeout(crtChangeTimer)
+    crtChangeTimer = setTimeout(() => {
+      const settings = { ...injector, rasterWidth: 800, rasterHeight: 500 }
+      void window.acquisition.updateCrt(settings).catch(error => {
+        crtReconfiguring.value = false
+        log('显示标定更新失败：' + String(error), 'error')
+      })
+    }, 180)
+  }
+})
+watch(injector, () => {
   try { localStorage.setItem('wave-collector-injector-settings', JSON.stringify(injector)) }
-  catch { /* Private mode or disabled localStorage; display still functions */ }
+  catch { /* Settings storage may be unavailable */ }
+  scheduleDraw()
 }, { deep: true })
 watch([xyX, xyY], () => { clearXY(); scheduleDraw() })
 watch(selectedMask, () => {
@@ -469,6 +505,7 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   window.removeEventListener('resize', scheduleDraw)
   if (crtTimer) clearInterval(crtTimer)
+  if (crtChangeTimer) clearTimeout(crtChangeTimer)
 })
 
 async function pickFolder(target: 'record' | 'export') {
@@ -520,6 +557,9 @@ async function replayExisting() {
   scopeMode.value = 'injector'
   page.value = 'capture'
   replaying.value = true
+  crtFullFrame.value = false
+  crtGeneration.value = 0
+  crtReconfiguring.value = false
   try {
     await window.acquisition.replay({
       input, ttlChannel: injector.ttlChannel, ttlDelaySamples: injector.ttlDelaySamples,
@@ -617,7 +657,19 @@ async function changeSource() {
                 <el-segmented v-model="scopeMode" class="scope-mode" :options="[{ label: '叠加', value: 'overlay' }, { label: '分轨', value: 'stack' }, { label: 'XY', value: 'xy', disabled: selected.length < 2 }, { label: '注入机', value: 'injector' }]" size="small" />
               </div>
             </div>
-            <div ref="scopeViewport" class="scope-viewport"><canvas ref="scopeCanvas" class="scope-canvas"></canvas></div>
+            <div ref="scopeViewport" class="scope-viewport">
+              <canvas ref="scopeCanvas" class="scope-canvas"></canvas>
+              <div v-if="scopeMode === 'injector'" class="crt-control-pad">
+                <button title="向左平移" @click="panCrt(-48,0)">←</button>
+                <button title="向上平移" @click="panCrt(0,-48)">↑</button>
+                <button title="向下平移" @click="panCrt(0,48)">↓</button>
+                <button title="向右平移" @click="panCrt(48,0)">→</button>
+                <button title="放大" @click="zoomCrt(1.25)">＋</button>
+                <button title="缩小" @click="zoomCrt(0.8)">－</button>
+                <button title="中心回零" @click="resetCrtPosition">⌖</button>
+              </div>
+              <span v-if="scopeMode === 'injector' && crtReconfiguring" class="crt-updating">正在更新显示</span>
+            </div>
             <div class="scope-foot">
               <span>{{ scopeMode === 'injector' ? `有效预览 ${formatCount(crtCounts.visible)} · 消隐 ${formatCount(crtCounts.hidden)}` : scopeMode === 'xy' ? `${formatCount(xyDisplayCount)} / ${XY_MAX_POINTS} 点（显示上限）` : previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
               <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)} · 显示遗漏 ${formatCount(crtCounts.dropped)}` : scopeMode === 'xy' ? '同步点绘 · 完整数据正常写盘' : `${form.unit} · ${selected.length} CH` }}</span>
@@ -753,7 +805,7 @@ async function changeSource() {
               <el-checkbox v-model="injector.invertX">水平反向</el-checkbox>
               <el-checkbox v-model="injector.invertY">垂直反向</el-checkbox>
             </div>
-            <p class="injector-note">坐标不随每帧信号最值自动缩放；只以有效点增量累积绿色余辉，不补线、不拟合正常轮廓。设定仅影响显示，不修改保存值。</p>
+            <p class="injector-note">中心和比例可在采集中调整；会清空旧坐标的余辉。亮度、点大小和余辉可直接调节，不改动录制数据。</p>
           </section>
         </div>
         <div class="injector-settings-footer">
