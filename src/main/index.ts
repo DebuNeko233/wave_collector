@@ -10,6 +10,7 @@ let window: BrowserWindow | null = null
 let recorder: ChildProcessWithoutNullStreams | null = null
 let quitting = false
 let recording = false
+let monitorOnly = false
 
 type RecordingConfig = {
   source: 'mock' | 'hantek'
@@ -192,6 +193,7 @@ app.whenReady().then(() => {
     const child = spawn(exe, args, { cwd: path.dirname(exe), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     recorder = child
     recording = true
+    monitorOnly = displayOnly
     event({ type: 'connecting' })
     parseLines(child, payload => {
       if (!displayOnly && payload.type === 'started' && cfg.injector && typeof payload.folder === 'string') {
@@ -216,6 +218,7 @@ app.whenReady().then(() => {
     child.on('close', code => {
       recording = false
       recorder = null
+      monitorOnly = false
       event({ type: 'process_exit', code })
       if (quitting) app.quit()
     })
@@ -234,7 +237,7 @@ app.whenReady().then(() => {
   ipcMain.handle('acq:stop', async () => {
     if (!recorder) return { stopped: true }
     recorder.stdin.write('stop\n')
-    return { stopped: false, message: '已请求停止，等待数据写盘完成' }
+    return { stopped: false, message: monitorOnly ? '已请求停止实时显示' : '已请求停止，等待数据写盘完成' }
   })
   ipcMain.handle('acq:replay', async (_, cfg: {
     input: string, ttlChannel: number, ttlDelaySamples: number, injector?: CrtRunConfig
@@ -274,6 +277,6 @@ app.on('before-quit', evt => {
     evt.preventDefault()
     quitting = true
     recorder.stdin.write('stop\n')
-    event({ type: 'log', message: '正在结束录制并写入文件索引…' })
+    event({ type: 'log', message: monitorOnly ? '正在停止实时显示…' : '正在结束录制并写入文件索引…' })
   }
 })

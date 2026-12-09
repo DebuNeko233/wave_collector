@@ -417,9 +417,10 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       captured.value = event.captured || 0; written.value = event.written || 0
       live.value = false; stopping.value = false
       log(displayOnly.value ? '仅显示已停止' : `写入完成 · ${formatCount(written.value)} 帧`)
+      displayOnly.value = false
       break
     case 'process_exit':
-      live.value = false; stopping.value = false
+      live.value = false; stopping.value = false; displayOnly.value = false
       if (event.code !== 0) log(`采集进程异常结束，代码 ${event.code}`, 'error')
       break
     case 'error':
@@ -594,7 +595,7 @@ async function rebuildReplay(input = lastReplayPath.value) {
 async function stopRecord() {
   if (!bridgeReady.value || !live.value || stopping.value) return
   stopping.value = true
-  try { await window.acquisition.stop(); log('等待剩余数据写盘') }
+  try { await window.acquisition.stop(); log(displayOnly.value ? '正在停止显示' : '等待剩余数据写盘') }
   catch (e) { stopping.value = false; log(String(e), 'error'); ElMessage.error(String(e)) }
 }
 async function exportCsv() {
