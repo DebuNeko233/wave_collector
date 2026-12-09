@@ -100,3 +100,10 @@ assert.doesNotMatch(vue, /ctx\.fillText\([^\n]*previewStart\.value/,
   'Frame index cannot be painted over a channel V\/div')
 const css = readFileSync(resolve(import.meta.dirname, '../src/renderer/src/style.css'), 'utf8')
 assert.match(css, /\.scope-foot>\.scope-frame-index\{/)
+
+const { stepScopeTimeDivision } = await import('../src/renderer/src/scopeDisplay.ts')
+assert.equal(stepScopeTimeDivision(.001, undefined, -1), .0005)
+assert.equal(stepScopeTimeDivision(.001, undefined, 1), .002)
+assert.equal(stepScopeTimeDivision(0, { frames: 1000, rate: 100000 }, -1), .000005)
+assert.equal(stepScopeTimeDivision(2, undefined, 1), 2)
+assert.equal(stepScopeTimeDivision(.000001, undefined, -1), .000001)

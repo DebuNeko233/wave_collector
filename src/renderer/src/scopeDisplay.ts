@@ -214,3 +214,19 @@ export function projectPlateauEdges(segments: readonly ScopePlateau[],
   }
   return edges
 }
+
+/** Zoom to the neighbouring display time/div preset (never changes ADC rate). */
+export function stepScopeTimeDivision(
+  current: number, latest: Pick<TimeSlice, 'frames' | 'rate'> | undefined,
+  direction: -1 | 1
+): number {
+  const choices = TIME_DIV_SECONDS.filter(value => value > 0)
+  const automatic = latest && latest.rate > 0 ? latest.frames / latest.rate / 10 : .001
+  const target = current > 0 ? current : automatic
+  if (!Number.isFinite(target) || target <= 0) return .001
+  let closest = 0
+  for (let i = 1; i < choices.length; ++i)
+    if (Math.abs(Math.log(choices[i] / target)) <
+        Math.abs(Math.log(choices[closest] / target))) closest = i
+  return choices[Math.max(0, Math.min(choices.length - 1, closest + direction))]
+}
