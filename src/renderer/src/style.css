@@ -47,6 +47,8 @@ button{cursor:pointer}
 .trace-key i,.checkbox-label i{width:8px;height:8px;flex-shrink:0;border-radius:50%}
 .scope-mode{width:242px;flex:0 0 242px}
 .implant-mode-note{display:flex;align-items:center;gap:7px;min-width:0;color:#85b6a5;white-space:nowrap;font-size:11px}
+.implant-mode-note>.el-button+.el-button{margin-left:0}
+.implant-mode-note>.el-button{white-space:nowrap}
 .implant-mode-note .el-button{padding:0 5px;min-height:26px}
 .injector-settings-heading{margin:0 0 16px}
 .injector-settings-heading h2{margin:0 0 8px;font-size:18px;color:#eaf3ff}

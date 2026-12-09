@@ -28,6 +28,11 @@ export type AcqEvent = {
   type: string
   rate?: number
   folder?: string
+  channel_mask?: number
+  total_frames?: number
+  ttl_present?: boolean
+  displayed_frames?: number
+  packets?: number
   message?: string
   source?: string
   continuity?: string
@@ -48,11 +53,14 @@ export type AcqEvent = {
 const api = {
   chooseDirectory: (): Promise<string | null> => ipcRenderer.invoke('dialog:directory'),
   chooseInput: (): Promise<string | null> => ipcRenderer.invoke('dialog:input'),
+  chooseReplay: (): Promise<string | null> => ipcRenderer.invoke('dialog:replay'),
   status: (): Promise<{ recording: boolean, available: boolean, platform: string, defaultOutput: string }> => ipcRenderer.invoke('acq:status'),
   capabilities: (source: Source, mask: number): Promise<{rates: number[], recommended: number, note: string}> => ipcRenderer.invoke('acq:capabilities', source, mask),
   record: (cfg: RecordingConfig): Promise<{ started: boolean }> => ipcRenderer.invoke('acq:record', cfg),
   stop: (): Promise<{ stopped: boolean }> => ipcRenderer.invoke('acq:stop'),
   exportCsv: (cfg: ExportConfig): Promise<{ type: string, files?: number, frames?: number, output?: string }> => ipcRenderer.invoke('acq:export', cfg),
+  replay: (cfg: { input: string, ttlChannel: number, ttlDelaySamples: number }): Promise<{ complete: boolean }> =>
+    ipcRenderer.invoke('acq:replay', cfg),
   onEvent: (callback: (event: AcqEvent) => void): (() => void) => {
     const listener = (_: Electron.IpcRendererEvent, event: AcqEvent) => callback(event)
     ipcRenderer.on('acq:event', listener)

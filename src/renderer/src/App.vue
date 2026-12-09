@@ -33,7 +33,8 @@ const crt = new InjectorCRT()
 const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0 })
 const ttlReady = computed(() => {
   const ids = [injector.xChannel, injector.yChannel, injector.ttlChannel]
-  return new Set(ids).size === 3 && ids.every(id => selectedMask.value & (1 << id))
+  const mask = previewSourceMask.value ?? selectedMask.value
+  return new Set(ids).size === 3 && ids.every(id => mask & (1 << id))
 })
 const ttlStatusText = computed(() => {
   if (!ttlReady.value) return '请在通道设置中启用 X / Y / TTL 三路输入'
@@ -74,6 +75,8 @@ const nativeAvailable = ref(false)
 const live = ref(false)
 const stopping = ref(false)
 const exporting = ref(false)
+const replaying = ref(false)
+const previewSourceMask = ref<number | null>(null)
 const actualRate = ref(0)
 const captured = ref(0)
 const written = ref(0)
@@ -90,7 +93,7 @@ const selectedMask = computed(() => channels.reduce((v, ch) => v | (ch.enabled ?
 const rates = computed(() => supportedSampleRates(form.source, selectedMask.value))
 const rateOptions = computed(() => rates.value.map(rate => ({ value: rate, label: formatRate(rate) })))
 const displayRate = computed(() => formatRate(actualRate.value || form.rate))
-const statusText = computed(() => stopping.value ? '正在保存' : live.value ? '采集中' : '就绪')
+const statusText = computed(() => stopping.value ? '正在保存' : live.value ? '采集中' : replaying.value ? '回放中' : '就绪')
 const statusTone = computed(() => stopping.value ? 'busy' : live.value ? 'active' : 'idle')
 const previewFrameCount = ref(0)
 const previewStart = ref(0)
@@ -306,6 +309,22 @@ function drawScope() {
 function handleEvent(event: AcqEvent & { start_index?: number }) {
   switch (event.type) {
     case 'connecting': log('连接采集设备'); break
+    case 'replay_started':
+      replaying.value = true
+      previewSourceMask.value = event.channel_mask ?? null
+      previewChannels = channels.filter(ch => (previewSourceMask.value ?? 0) & (1 << ch.id)).map(ch => ch.id)
+      actualRate.value = event.rate || 0
+      captured.value = event.total_frames || 0
+      preview.value = []
+      previewFrameCount.value = 0
+      resetInjectorView()
+      if (!event.ttl_present) log('回放文件缺少所选 TTL 通道：不绘制可信轨迹', 'warn')
+      log('正在回放已保存的 ' + (event.source || '') + ' 波形')
+      break
+    case 'replay_done':
+      replaying.value = false
+      log(`回放结束 · 渲染采样窗口 ${event.packets ?? 0} 组，显示抽样 ${formatCount(event.displayed_frames || 0)} 帧`)
+      break
     case 'started':
       live.value = true; stopping.value = false; errorText.value = ''
       sessionPath.value = event.folder || ''
@@ -439,12 +458,14 @@ async function pickInput() {
 }
 async function beginRecord() {
   if (!bridgeReady.value || !nativeAvailable.value) return ElMessage.error('原生采集程序不可用')
+  if (replaying.value) return ElMessage.warning('请先完成离线回放')
   if (!selectedMask.value) return ElMessage.warning('请开启至少一个通道')
   if (!form.output) return ElMessage.warning('请选择记录目录')
   if (!rates.value.includes(form.rate)) return ElMessage.warning('请选择有效采样率')
   if (channels.some(c => !c.name.trim() || c.name.includes('|'))) return ElMessage.warning('通道名不能为空且不能包含 |')
   if (scopeMode.value === 'injector' && !ttlReady.value)
     return ElMessage.warning('注入机显示需要启用三个不同的 X/Y/TTL 通道')
+  previewSourceMask.value = null
   form.mask = selectedMask.value
   form.names = channels.map(c => c.name.trim())
   previewChannels = selected.value.map(c => c.id)
@@ -462,6 +483,21 @@ async function beginRecord() {
     })
     live.value = true
   } catch (e) { log(String(e), 'error'); ElMessage.error(String(e)) }
+}
+async function replayExisting() {
+  if (!bridgeReady.value || !nativeAvailable.value || live.value || replaying.value)
+    return ElMessage.warning('当前无法导入波形')
+  const input = await window.acquisition.chooseReplay()
+  if (!input) return
+  scopeMode.value = 'injector'
+  page.value = 'capture'
+  replaying.value = true
+  try {
+    await window.acquisition.replay({
+      input, ttlChannel: injector.ttlChannel, ttlDelaySamples: injector.ttlDelaySamples
+    })
+  } catch (e) { log(String(e), 'error'); ElMessage.error(String(e)) }
+  finally { replaying.value = false }
 }
 async function stopRecord() {
   if (!bridgeReady.value || !live.value || stopping.value) return
@@ -544,6 +580,7 @@ async function changeSource() {
                 <div v-else-if="scopeMode === 'injector'" class="implant-mode-note">
                   X CH{{ injector.xChannel + 1 }} · Y CH{{ injector.yChannel + 1 }} · TTL CH{{ injector.ttlChannel + 1 }}
                   <el-button link size="small" @click="page = 'settings'">设置</el-button>
+                  <el-button link size="small" :disabled="!bridgeReady || live || replaying" @click="replayExisting">导入回放</el-button>
                 </div>
                 <div v-else class="trace-legend">
                   <span v-for="ch in selected" :key="ch.id" class="trace-key"><i :style="{ background: ch.color }"></i>{{ ch.name }}</span>

@@ -115,6 +115,14 @@ app.whenReady().then(() => {
     const r = await dialog.showOpenDialog(window!, { properties: ['openFile', 'openDirectory'], filters: [{ name: '采集数据', extensions: ['zwraw'] }], title: '选择记录文件或整个采集目录' })
     return r.canceled ? null : r.filePaths[0]
   })
+  ipcMain.handle('dialog:replay', async () => {
+    const r = await dialog.showOpenDialog(window!, {
+      properties: ['openFile'],
+      filters: [{ name: 'CRT 波形记录', extensions: ['zwraw', 'csv'] }],
+      title: '选择已保存的同步 X/Y/TTL 波形'
+    })
+    return r.canceled ? null : r.filePaths[0]
+  })
   ipcMain.handle('acq:status', () => ({ recording, available: existsSync(nativePath()), platform: process.platform, defaultOutput: path.join(app.getPath('documents'), 'ZhuruWaveRecordings') }))
   ipcMain.handle('acq:capabilities', async (_, source: 'mock' | 'hantek', mask: number) => {
     if (!['mock','hantek'].includes(source)) throw new Error('未知设备源')
@@ -180,6 +188,20 @@ app.whenReady().then(() => {
     if (!recorder) return { stopped: true }
     recorder.stdin.write('stop\n')
     return { stopped: false, message: '已请求停止，等待数据写盘完成' }
+  })
+  ipcMain.handle('acq:replay', async (_, cfg: { input: string, ttlChannel: number, ttlDelaySamples: number }) => {
+    if (recording) throw new Error('录制期间不能执行离线 CRT 回放')
+    const args = ['--mode', 'replay-injector', '--input', requirePath(cfg.input, '回放路径'),
+      '--display-ttl-channel', String(numeric(cfg.ttlChannel, 0, 3, 'TTL 通道')),
+      '--display-ttl-delay', String(numeric(cfg.ttlDelaySamples, -2048, 2048, 'TTL 样本延时')),
+      '--max-packets', '120']
+    let errorMessage = ''
+    const status = await runNative(args, message => {
+      if (message.type === 'error') errorMessage = String(message.message || '回放解析失败')
+      event(message)
+    })
+    if (status !== 0) throw new Error(errorMessage || '原始波形回放失败')
+    return { complete: true }
   })
   ipcMain.handle('acq:export', async (_, cfg: ExportConfig) => {
     if (!['V','mV'].includes(cfg.unit)) throw new Error('无效输出单位')
