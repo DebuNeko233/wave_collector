@@ -423,8 +423,8 @@ static int record(const Args& args) {
     std::thread crtWorker;
     std::atomic<uint64_t> crtDropped{0};
     std::atomic<std::uint64_t> crtResetDiscarded{0};
-    CrtLiveControl crtLive;
-    crtLive.config = crtConfig;
+    auto crtLive = std::make_shared<CrtLiveControl>();
+    crtLive->config = crtConfig;
     if (crtConfig.enabled) {
         crtQueue = std::make_unique<BlockQueue>(32);
         crtWorker = std::thread([&]() {
@@ -439,9 +439,9 @@ static int record(const Args& args) {
                     CrtConfig newer;
                     std::uint64_t latest;
                     {
-                        std::lock_guard lock(crtLive.mutex);
-                        latest = crtLive.generation;
-                        if (latest != generation) newer = crtLive.config;
+                        std::lock_guard lock(crtLive->mutex);
+                        latest = crtLive->generation;
+                        if (latest != generation) newer = crtLive->config;
                     }
                     if (latest != generation) {
                         generation = latest;
@@ -495,11 +495,11 @@ static int record(const Args& args) {
          ",\"source\":" + quoted(device->source()) + ",\"continuity\":" + quoted(device->continuity()) +
          ",\"crt_density_active\":" + std::string(crtConfig.enabled ? "true" : "false") + "}");
     // Process exit terminates the detached stdin monitor; it never touches device state.
-    std::thread([&crtLive, &crtConfig, mask] {
+    std::thread([crtLive, crtEnabled = crtConfig.enabled, mask] {
         std::string line;
         while (std::getline(std::cin, line)) {
             if (line == "stop") { shouldStop = true; break; }
-            if (line.rfind("crt ", 0) != 0 || !crtConfig.enabled) continue;
+            if (line.rfind("crt ", 0) != 0 || !crtEnabled) continue;
             try {
                 const auto next = crtFromCommand(line);
                 auto enabled = channelsFromMask(mask);
@@ -508,9 +508,9 @@ static int record(const Args& args) {
                     (next.gate != "raw" &&
                      std::find(enabled.begin(), enabled.end(), next.ttlChannel) == enabled.end()))
                     throw std::runtime_error("CRT input channels must be enabled");
-                std::lock_guard lock(crtLive.mutex);
-                crtLive.config = next;
-                ++crtLive.generation;
+                std::lock_guard lock(crtLive->mutex);
+                crtLive->config = next;
+                ++crtLive->generation;
             } catch (const std::exception& ex) {
                 send(err(std::string("CRT display setting rejected: ") + ex.what()));
             }
@@ -528,8 +528,8 @@ static int record(const Args& args) {
             capturedFrames.store(frames);
             if (crtQueue) {
                 {
-                    std::lock_guard lock(crtLive.mutex);
-                    b.crtGeneration = crtLive.generation;
+                    std::lock_guard lock(crtLive->mutex);
+                    b.crtGeneration = crtLive->generation;
                 }
                 if (!crtQueue->tryPush(b)) crtDropped.fetch_add(b.frames);
             }
