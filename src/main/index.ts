@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { InjectorConfig } from '../shared/injectorConfig'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 let window: BrowserWindow | null = null
@@ -19,7 +20,7 @@ type RecordingConfig = {
   segmentMb: number
   unit: 'V' | 'mV'
   names: string[]
-  injector?: { ttlChannel: number, ttlDelaySamples: number }
+  injector?: InjectorConfig & { rasterWidth?: number, rasterHeight?: number }
 }
 type ExportConfig = {
   input: string
@@ -29,6 +30,35 @@ type ExportConfig = {
   count: number
   pointsPerFile: number
   unit: 'V' | 'mV'
+}
+type CrtRunConfig = InjectorConfig & { rasterWidth?: number, rasterHeight?: number }
+function crtFlags(cfg: CrtRunConfig): string[] {
+  const gate = cfg.ttlMode === 'active_high' ? 'high' :
+    cfg.ttlMode === 'active_low' ? 'low' :
+    cfg.ttlMode === 'sync_pulse' ? 'pulse' :
+    cfg.debugCandidate === 'high' ? 'high' :
+    cfg.debugCandidate === 'low' ? 'low' :
+    cfg.debugCandidate === 'raw' ? 'raw' : 'unverified'
+  const finite = (v: number, lo: number, hi: number, key: string): string => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi)
+      throw new Error(key + ' 参数不合法')
+    return String(v)
+  }
+  return ['--crt-enabled', '1',
+    '--crt-x', String(numeric(cfg.xChannel, 0, 3, 'CRT X')),
+    '--crt-y', String(numeric(cfg.yChannel, 0, 3, 'CRT Y')),
+    '--crt-ttl', String(numeric(cfg.ttlChannel, 0, 3, 'CRT TTL')),
+    '--crt-delay', String(numeric(cfg.ttlDelaySamples, -2048, 2048, 'TTL 延迟')),
+    '--crt-width', String(numeric(cfg.rasterWidth ?? 800, 160, 960, '显示宽度')),
+    '--crt-height', String(numeric(cfg.rasterHeight ?? 500, 160, 640, '显示高度')),
+    '--crt-threshold', finite(cfg.ttlThresholdV, -100, 100, 'TTL 阈值'),
+    '--crt-center-x', finite(cfg.centerXV, -100, 100, 'X 中心'),
+    '--crt-center-y', finite(cfg.centerYV, -100, 100, 'Y 中心'),
+    '--crt-px-x', finite(cfg.pixelsPerVX, 1, 2000, 'X 比例'),
+    '--crt-px-y', finite(cfg.pixelsPerVY, 1, 2000, 'Y 比例'),
+    '--crt-invert-x', cfg.invertX ? '1' : '0',
+    '--crt-invert-y', cfg.invertY ? '1' : '0',
+    '--crt-gate', gate]
 }
 const nativePath = (): string => {
   const filename = process.platform === 'win32' ? 'zw_acq.exe' : 'zw_acq'
@@ -152,6 +182,9 @@ app.whenReady().then(() => {
     if (cfg.injector) {
       args.push('--display-ttl-channel', String(numeric(cfg.injector.ttlChannel, 0, 3, 'TTL 模拟通道')))
       args.push('--display-ttl-delay', String(numeric(cfg.injector.ttlDelaySamples, -2048, 2048, 'TTL 样本偏移')))
+      const ids = [cfg.injector.xChannel, cfg.injector.yChannel, cfg.injector.ttlChannel]
+      if (new Set(ids).size === 3 && ids.every(id => (cfg.mask & (1 << id)) !== 0))
+        args.push(...crtFlags(cfg.injector))
     }
     const child = spawn(exe, args, { cwd: path.dirname(exe), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
     recorder = child
@@ -190,12 +223,15 @@ app.whenReady().then(() => {
     recorder.stdin.write('stop\n')
     return { stopped: false, message: '已请求停止，等待数据写盘完成' }
   })
-  ipcMain.handle('acq:replay', async (_, cfg: { input: string, ttlChannel: number, ttlDelaySamples: number }) => {
+  ipcMain.handle('acq:replay', async (_, cfg: {
+    input: string, ttlChannel: number, ttlDelaySamples: number, injector?: CrtRunConfig
+  }) => {
     if (recording) throw new Error('录制期间不能执行离线 CRT 回放')
     const args = ['--mode', 'replay-injector', '--input', requirePath(cfg.input, '回放路径'),
       '--display-ttl-channel', String(numeric(cfg.ttlChannel, 0, 3, 'TTL 通道')),
       '--display-ttl-delay', String(numeric(cfg.ttlDelaySamples, -2048, 2048, 'TTL 样本延时')),
       '--max-packets', '120']
+    if (cfg.injector) args.push(...crtFlags(cfg.injector))
     let errorMessage = ''
     const status = await runNative(args, message => {
       if (message.type === 'error') errorMessage = String(message.message || '回放解析失败')
