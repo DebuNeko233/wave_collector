@@ -12,7 +12,6 @@ button{cursor:pointer}
 .application .el-icon>svg{display:block;width:1em;height:1em;flex:0 0 1em;max-width:100%;max-height:100%}
 .brand-symbol .brand-icon{width:24px;height:24px;font-size:24px;flex:0 0 24px}
 .rail-link .rail-icon{width:20px;height:20px;font-size:20px;flex:0 0 20px}
-.sdk-caveat .sdk-icon{width:14px;height:14px;font-size:14px;flex:0 0 14px}
 
 .rail-navigation{display:flex;flex-direction:column;align-items:center;gap:10px;padding-top:18px;width:100%}
 .rail-link{width:42px;height:42px;border-radius:10px;border:1px solid transparent;background:transparent;display:grid;place-items:center;color:#7890a7;transition:background .12s ease,color .12s ease,border-color .12s ease}
@@ -99,7 +98,6 @@ button{cursor:pointer}
 .field>label span{font-weight:400;color:#687f96}
 .numeric-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:start}
 .numeric-fields>.field{margin-bottom:0}
-.sdk-caveat{margin-top:12px;display:flex;gap:8px;align-items:center;color:#c49b68;font-size:11px;line-height:1.4}.sdk-caveat svg{flex-shrink:0}
 .path-input{display:flex;gap:7px;min-width:0}.path-input>.el-input{min-width:0;flex:1}.path-input>.el-button{flex:0 0 var(--ui-control);width:var(--ui-control);height:var(--ui-control);padding:0}
 .channel-control{display:flex;gap:9px;align-items:center;height:42px;min-height:42px;border-bottom:1px solid rgba(102,124,149,.12);min-width:0}
 .channel-control:last-child{border-bottom:0}.channel-control.off{opacity:.6}

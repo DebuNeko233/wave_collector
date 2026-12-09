@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import {
   Monitor, Scissor, DataLine, FolderOpened, VideoPlay, VideoPause,
-  Download, ArrowDown, ArrowUp, InfoFilled, Setting
+  Download, ArrowDown, ArrowUp, Setting
 } from '@element-plus/icons-vue'
 import type { AcqEvent, RecordingConfig, ExportConfig } from '../../preload/index'
 import { supportedSampleRates, preferredSampleRate } from './sampleRates'
@@ -117,7 +117,6 @@ const pending = ref(0)
 const displayPending = ref(0)
 const freeDiskGb = ref<number | null>(null)
 const elapsed = ref(0)
-const continuity = ref('')
 const sessionPath = ref('')
 const errorText = ref('')
 const history = ref<{ at: string; message: string; level: LogLevel }[]>([])
@@ -458,9 +457,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       clearScope()
       clearXY()
       actualRate.value = event.rate || 0
-      continuity.value = event.continuity || ''
       log(displayOnly.value ? '仅显示已启动 · 不保存文件' : `采集开始 · ${sessionPath.value}`)
-      if (continuity.value.includes('UNVERIFIED')) log('硬件触发窗口间的连续性未经验证', 'warn')
       break
     case 'stats':
       captured.value = event.captured || 0
@@ -740,11 +737,6 @@ async function exportCsv() {
   } catch (e) { log(String(e), 'error'); ElMessage.error(String(e)) }
   finally { exporting.value = false }
 }
-async function changeSource() {
-  if (form.source !== 'hantek') return
-  await ElMessageBox.alert('原厂示例使用触发窗口采集，暂未证明窗口之间无丢点、无重复。采样率为手册标称档位，实际以设备回读为准。',
-    'HT6004BX', { type: 'warning', confirmButtonText: '知道了' })
-}
 </script>
 
 <template>
@@ -857,7 +849,7 @@ async function changeSource() {
             <section class="settings-group">
               <h2>采集</h2>
               <div class="field"><label>设备</label>
-                <el-select v-model="form.source" :disabled="live" @change="changeSource">
+                <el-select v-model="form.source" :disabled="live">
                   <el-option label="模拟设备" value="mock" />
                   <el-option label="HT6004BX" value="hantek" />
                 </el-select>
@@ -870,7 +862,6 @@ async function changeSource() {
               <div class="field"><label>电压单位</label>
                 <el-segmented v-model="form.unit" :options="['V', 'mV']" :disabled="live" block />
               </div>
-              <div v-if="form.source === 'hantek'" class="sdk-caveat"><el-icon :size="14" class="sdk-icon"><InfoFilled /></el-icon>触发窗口采集，连续性未验证</div>
             </section>
 
             <section class="settings-group">
@@ -1003,7 +994,7 @@ async function changeSource() {
           </section>
         </div>
         <div class="injector-settings-footer">
-          <span>硬件无丢点连续性尚未验证 · TTL 诊断候选不代表工艺合格</span>
+          <span>TTL 诊断候选不代表工艺合格</span>
           <div class="injector-footer-actions">
             <el-button @click="resetInjectorView">清除余辉</el-button>
             <el-button type="primary" @click="scopeMode = 'injector'; page = 'capture'">返回注入机显示</el-button>

@@ -9,13 +9,12 @@ const css = readFileSync(resolve(root, 'src/renderer/src/style.css'), 'utf8')
 // Icon components render an SVG sized in em, not a component supporting :size.
 // All free-standing SVG components must be inside a sized ElIcon wrapper.
 const wrappers = [...vue.matchAll(/<el-icon\b([^>]*)>([\s\S]*?)<\/el-icon>/g)]
-assert.equal(wrappers.length, 6, 'Expected brand, 3 nav, event, and SDK icons')
+assert.equal(wrappers.length, 5, 'Expected brand, 3 nav icons and event icon')
 const required = new Map([
   ['DataLine', { px: 24, klass: 'brand-icon' }],
   ['Monitor', { px: 20, klass: 'rail-icon' }],
   ['Scissor', { px: 20, klass: 'rail-icon' }],
-  ['Setting', { px: 20, klass: 'rail-icon' }],
-  ['InfoFilled', { px: 14, klass: 'sdk-icon' }]
+  ['Setting', { px: 20, klass: 'rail-icon' }]
 ])
 for (const [tag, config] of required) {
   const found = wrappers.filter(([, attrs, inner]) =>
@@ -34,7 +33,6 @@ for (const selector of [
   '.application .el-icon>svg',
   '.brand-symbol .brand-icon',
   '.rail-link .rail-icon',
-  '.sdk-caveat .sdk-icon',
   '.events-toggle .events-chevron svg',
   '.application .el-button>.el-icon',
   '.application .el-select__caret'
