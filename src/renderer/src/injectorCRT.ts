@@ -51,6 +51,8 @@ export class InjectorCRT {
   private image: ImageData | null = null
   private pending: number[] = [] // paired raw X/Y, capped to 8192 incoming points
   private lastPaint = 0
+  private densityMode = false
+  private lastProcessed = 0
   readonly stats: InjectorStats = {
     totalPreview: 0, visiblePreview: 0, blankedPreview: 0,
     unknownPreview: 0, outOfRange: 0, invalid: 0, clippedSamples: 0
@@ -59,6 +61,8 @@ export class InjectorCRT {
     this.grid.fill(0)
     this.pending.length = 0
     this.lastPaint = 0
+    this.densityMode = false
+    this.lastProcessed = 0
     for (const key of Object.keys(this.stats) as (keyof InjectorStats)[]) this.stats[key] = 0
   }
   ingest(samples: number[][] | undefined, ttlAligned: Array<number | null> | undefined,
@@ -93,6 +97,70 @@ export class InjectorCRT {
       this.pending.push(x, y)
     }
   }
+  /** Lossless transport of spatial bins; all source frames were scanned on C++ worker. */
+  ingestDensity(event: {
+    width?: number, height?: number, encoding?: string, data?: string,
+    processed?: number, visible?: number, blanked?: number, unknown?: number,
+    invalid?: number, out_of_range?: number, saturated_hits?: number,
+    display_dropped_frames?: number
+  }, cfg: InjectorConfig) {
+    const w = event.width ?? 0, h = event.height ?? 0
+    if (!Number.isInteger(w) || !Number.isInteger(h) ||
+        w < 160 || w > 960 || h < 160 || h > 640 ||
+        typeof event.data !== 'string') return false
+    if (!this.densityMode || w !== this.width || h !== this.height) {
+      this.densityMode = true
+      this.width = w
+      this.height = h
+      this.grid = new Float32Array(w * h)
+      this.offscreen = document.createElement('canvas')
+      this.offscreen.width = w
+      this.offscreen.height = h
+      this.image = this.offscreen.getContext('2d')?.createImageData(w, h) ?? null
+      this.pending.length = 0
+      this.lastPaint = 0
+    }
+    const processed = event.processed ?? 0
+    if (processed < this.lastProcessed) return false
+    this.decay(cfg)
+    this.lastProcessed = processed
+    const bytes = atob(event.data)
+    const increment = (index: number, count: number) => {
+      if (!count) return
+      const glow = Math.log1p(count) * 0.38 * cfg.brightness
+      this.grid[index] = Math.min(5, this.grid[index] + glow)
+    }
+    if (event.encoding === 'sparse_u32_u16') {
+      if (bytes.length % 6 !== 0) return false
+      for (let i = 0; i < bytes.length; i += 6) {
+        const index = (bytes.charCodeAt(i) | (bytes.charCodeAt(i + 1) << 8) |
+          (bytes.charCodeAt(i + 2) << 16) |
+          ((bytes.charCodeAt(i + 3) << 24) >>> 0)) >>> 0
+        if (index >= this.grid.length) return false
+        const count = bytes.charCodeAt(i + 4) | (bytes.charCodeAt(i + 5) << 8)
+        increment(index, count)
+      }
+    } else if (event.encoding === 'dense_u16') {
+      if (bytes.length !== this.grid.length * 2) return false
+      for (let i = 0; i < this.grid.length; i++) {
+        increment(i, bytes.charCodeAt(2 * i) | (bytes.charCodeAt(2 * i + 1) << 8))
+      }
+    } else return false
+    this.stats.totalPreview = processed
+    this.stats.visiblePreview = event.visible ?? 0
+    this.stats.blankedPreview = event.blanked ?? 0
+    this.stats.unknownPreview = event.unknown ?? 0
+    this.stats.outOfRange = event.out_of_range ?? 0
+    this.stats.invalid = event.invalid ?? 0
+    this.stats.clippedSamples = event.display_dropped_frames ?? 0
+    return true
+  }
+  private decay(cfg: InjectorConfig, now = performance.now()) {
+    const dt = this.lastPaint ? Math.max(0, Math.min(10, (now - this.lastPaint) / 1000)) : 0
+    this.lastPaint = now
+    const factor = Math.exp(-dt / Math.max(0.08, cfg.persistenceSeconds))
+    for (let i = 0; i < this.grid.length; i++) this.grid[i] *= factor
+  }
   private fit(width: number, height: number) {
     const w = Math.max(1, Math.min(960, Math.floor(width)))
     const h = Math.max(1, Math.min(640, Math.floor(height)))
@@ -106,16 +174,13 @@ export class InjectorCRT {
     this.lastPaint = 0
   }
   paint(ctx: CanvasRenderingContext2D, width: number, height: number, cfg: InjectorConfig, now = performance.now()) {
-    this.fit(width, height)
+    if (!this.densityMode) this.fit(width, height)
     if (!this.offscreen || !this.image) return
-    const dt = this.lastPaint ? Math.max(0, Math.min(1, (now - this.lastPaint) / 1000)) : 0
-    this.lastPaint = now
-    const decay = Math.exp(-dt / Math.max(0.08, cfg.persistenceSeconds))
-    for (let i = 0; i < this.grid.length; i++) this.grid[i] *= decay
+    this.decay(cfg, now)
     const scaleX = this.width / Math.max(1, width)
     const scaleY = this.height / Math.max(1, height)
     const radius = Math.max(0, Math.min(2, Math.round(cfg.pointSizePx / 2)))
-    for (let i = 0; i < this.pending.length; i += 2) {
+    for (let i = 0; !this.densityMode && i < this.pending.length; i += 2) {
       const p = toPixel(this.pending[i], this.pending[i + 1], cfg, width, height)
       if (p.px < 0 || p.px >= width || p.py < 0 || p.py >= height) {
         this.stats.outOfRange++; continue
