@@ -99,3 +99,36 @@ export function scopeY(volts: number, centerVolts: number, voltsPerDiv: number,
                        laneCenter: number, pixelsPerDiv: number): number {
   return laneCenter - (volts - centerVolts) / voltsPerDiv * pixelsPerDiv
 }
+
+/** Envelopes are grouped by physical pixel column, never joined across missing blocks. */
+export function projectEnvelope(slices: readonly TimeSlice[], channel: number,
+                                view: ScopeWindow, columns: number) {
+  const count = Math.max(1, Math.min(4096, Math.floor(columns)))
+  const lo = new Float64Array(count).fill(Infinity)
+  const hi = new Float64Array(count).fill(-Infinity)
+  const seen = new Uint8Array(count)
+  let peak = 0
+  let covered = 0
+  const span = view.right - view.left
+  if (!(span > 0)) return { lo, hi, seen, peak, covered }
+  for (const slice of slices) {
+    if (slice.rate !== view.rate || slice.start >= view.right ||
+        slice.start + slice.frames <= view.left) continue
+    const j = slice.channels.indexOf(channel)
+    if (j === -1) continue
+    const line = slice.data[j]
+    for (let b = 0; b < line.length; ++b) {
+      const sample = slice.start + (b + .5) * slice.frames / line.length
+      if (sample < view.left || sample >= view.right) continue
+      const x = Math.floor((sample - view.left) / span * count)
+      if (x < 0 || x >= count) continue
+      const [low, high] = line[b]
+      lo[x] = Math.min(lo[x], low)
+      hi[x] = Math.max(hi[x], high)
+      seen[x] = 1
+      peak = Math.max(peak, Math.abs(low), Math.abs(high))
+      covered++
+    }
+  }
+  return { lo, hi, seen, peak, covered }
+}
