@@ -84,25 +84,55 @@ const requirePath = (s: unknown, key: string): string => {
   if (typeof s !== 'string' || !s.trim()) throw new Error(`${key} 不能为空`)
   return path.resolve(s)
 }
+// Full density snapshots are replaceable. Keep at most one in-flight frame
+// and one newest waiting frame, even when the renderer is slow or frozen.
+let snapshotSerial = 0
+let snapshotInFlight = 0
+let pendingSnapshot: object | null = null
+function flushSnapshot() {
+  if (snapshotInFlight || !pendingSnapshot || !window || window.isDestroyed()) return
+  const next = pendingSnapshot
+  pendingSnapshot = null
+  snapshotInFlight = ++snapshotSerial
+  window.webContents.send('acq:event', { ...next, transport_id: snapshotInFlight })
+}
 const event = (payload: object): void => {
-  if (window && !window.isDestroyed()) window.webContents.send('acq:event', payload)
+  if (!window || window.isDestroyed()) return
+  const info = payload as { type?: string, window_mode?: string }
+  if (info.type === 'connecting' || info.type === 'started' || info.type === 'replay_started') {
+    pendingSnapshot = null
+    snapshotInFlight = 0
+  }
+  if (info.type === 'crt_density' && info.window_mode) {
+    pendingSnapshot = payload
+    flushSnapshot()
+  } else {
+    if (info.type === 'crt_reconfigured') pendingSnapshot = null
+    window.webContents.send('acq:event', payload)
+  }
 }
 function parseLines(child: ChildProcessWithoutNullStreams, cb: (x: any) => void): void {
   let stdout = ''
   child.stdout.setEncoding('utf8')
   child.stdout.on('data', (text: string) => {
     stdout += text
-    if (stdout.length > 4_000_000) {
-      cb({ type: 'error', message: '采集进程输出过大' })
-      stdout = ''
-      return
-    }
+    // A 960x640 uint32+age snapshot can exceed 4 MB after Base64.
+    // Limit each complete line, not the sum of several messages in one chunk.
+    const maxLine = 5_000_000
     let pos: number
     while ((pos = stdout.indexOf('\n')) !== -1) {
       const line = stdout.slice(0, pos).trim()
       stdout = stdout.slice(pos + 1)
       if (!line) continue
+      if (line.length > maxLine) {
+        cb({ type: 'error', message: '采集进程输出过大' })
+        continue
+      }
       try { cb(JSON.parse(line)) } catch { cb({ type: 'error', message: `采集进程返回非法数据: ${line.slice(0, 160)}` }) }
+    }
+    if (stdout.length > maxLine) {
+      cb({ type: 'error', message: '采集进程输出过大' })
+      stdout = ''
     }
   })
   child.stderr.setEncoding('utf8')
@@ -147,6 +177,11 @@ const createWindow = (): void => {
   })
 }
 app.whenReady().then(() => {
+  ipcMain.on('acq:snapshot-ack', (e, id: number) => {
+    if (e.sender !== window?.webContents || id !== snapshotInFlight) return
+    snapshotInFlight = 0
+    flushSnapshot()
+  })
   ipcMain.handle('dialog:directory', async () => {
     const r = await dialog.showOpenDialog(window!, { properties: ['openDirectory', 'createDirectory'], title: '选择目录' })
     return r.canceled ? null : r.filePaths[0]

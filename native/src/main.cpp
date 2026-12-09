@@ -435,7 +435,7 @@ static int record(const Args& args, bool displayOnly = false) {
         crtQueue = std::make_unique<BlockQueue>(32);
         crtWorker = std::thread([&]() {
             try {
-                std::uint64_t generation = 0;
+                std::uint64_t generation = 0, minimumGeneration = 0;
                 bool active = crtConfig.active;
                 auto density = std::make_unique<CrtDensity>(crtConfig, mask, rate);
                 auto lastEmission = Clock::now();
@@ -452,16 +452,18 @@ static int record(const Args& args, bool displayOnly = false) {
                     }
                     if (latest != generation) {
                         generation = latest;
-                        if (active != newer.active || !density->reconfigure(newer))
+                        if (active != newer.active || !density->reconfigure(newer)) {
                             density = std::make_unique<CrtDensity>(newer, mask, rate);
+                            minimumGeneration = generation;
+                        }
                         active = newer.active;
                         // Never combine bins from different X/Y calibration or TTL gate.
                         send("{\"type\":\"crt_reconfigured\",\"generation\":" +
                              std::to_string(generation) + ",\"request_id\":" + std::to_string(newer.requestId) + "}");
                     }
-                    if (next.crtGeneration != generation) {
-                        // Old mapped frames are deliberately discarded on a user
-                        // calibration change, not a renderer overload.
+                    if (next.crtGeneration < minimumGeneration) {
+                        // Only a changed input/gate/clear invalidates queued
+                        // raw samples. Geometry and retention changes reuse them.
                         crtResetDiscarded.fetch_add(next.frames);
                         continue;
                     }

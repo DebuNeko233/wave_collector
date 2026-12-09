@@ -42,6 +42,7 @@ export type AcqEvent = {
   height?: number
   encoding?: 'dense_u16' | 'sparse_u32_u16' | 'dense_u32' | 'sparse_u32_u32' | 'dense_u32_age8' | 'sparse_u32_u32_age8'
   request_id?: number
+  transport_id?: number
   window_mode?: PointWindowMode
   window_seconds?: number
   retained_points?: number
@@ -52,7 +53,7 @@ export type AcqEvent = {
   coverage_s?: number
   count_limited?: boolean
   bounds?: [number, number, number, number]
-  /** Base64 raw uint16 spatial density increments (bounded 960 x 640). */
+  /** Bounded Base64 density snapshot or legacy uint16 increment. */
   data_base64?: string
   processed?: number
   visible?: number
@@ -98,7 +99,13 @@ const api = {
     injector?: CrtRunConfig }): Promise<{ complete: boolean }> =>
     ipcRenderer.invoke('acq:replay', cfg),
   onEvent: (callback: (event: AcqEvent) => void): (() => void) => {
-    const listener = (_: Electron.IpcRendererEvent, event: AcqEvent) => callback(event)
+    const listener = (_: Electron.IpcRendererEvent, event: AcqEvent) => {
+      try { callback(event) }
+      finally {
+        if (typeof event.transport_id === 'number')
+          ipcRenderer.send('acq:snapshot-ack', event.transport_id)
+      }
+    }
     ipcRenderer.on('acq:event', listener)
     return () => ipcRenderer.removeListener('acq:event', listener)
   }

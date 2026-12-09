@@ -562,6 +562,8 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       break
     case 'process_exit':
       live.value = false; stopping.value = false; displayOnly.value = false
+      crtReconfiguring.value = false
+      if (crtChangeTimer) clearTimeout(crtChangeTimer)
       if (event.code !== 0) log(`采集进程异常结束，代码 ${event.code}`, 'error')
       break
     case 'error':
@@ -760,9 +762,15 @@ async function beginRecord(save = true) {
   if (save && !form.output) return ElMessage.warning('请选择记录目录')
   if (!rates.value.includes(form.rate)) return ElMessage.warning('请选择有效采样率')
   if (channels.some(c => !c.name.trim() || c.name.includes('|'))) return ElMessage.warning('通道名不能为空且不能包含 |')
+  previewSourceMask.value = null
   if (scopeMode.value === 'injector' && !ttlReady.value)
     return ElMessage.warning('注入机显示需要启用三个不同的 X/Y/TTL 通道')
-  previewSourceMask.value = null
+  if (scopeMode.value === 'xy' && (selected.value.length < 2 || xyX.value === xyY.value))
+    return ElMessage.warning('请选择两个不同的 XY 通道')
+  crtFullFrame.value = false
+  crtReconfiguring.value = false
+  if (crtChangeTimer) clearTimeout(crtChangeTimer)
+  lastReplayPath.value = ''
   displayOnly.value = !save
   sessionPath.value = ''
   freeDiskGb.value = null
@@ -804,6 +812,7 @@ async function replayExisting() {
 }
 async function rebuildReplay(input = lastReplayPath.value) {
   if (!input || live.value || replaying.value) return
+  if (isPointMode.value) lastReplayMode.value = scopeMode.value === 'xy' ? 'xy' : 'injector'
   scopeMode.value = lastReplayMode.value
   page.value = 'capture'
   replaying.value = true
@@ -891,12 +900,12 @@ async function exportCsv() {
                 <div v-if="scopeMode === 'xy'" class="xy-pickers">
                   <label class="xy-picker">X
                     <el-select v-model="xyX" size="small" :disabled="pointHeld || replaying" aria-label="李萨如 X 轴通道">
-                      <el-option v-for="ch in selected" :key="ch.id" :label="`CH${ch.id+1} · ${ch.name}`" :value="ch.id" />
+                      <el-option v-for="ch in selected" :key="ch.id" :label="`CH${ch.id+1} · ${ch.name}`" :value="ch.id" :disabled="ch.id === xyY" />
                     </el-select>
                   </label>
                   <label class="xy-picker">Y
                     <el-select v-model="xyY" size="small" :disabled="pointHeld || replaying" aria-label="李萨如 Y 轴通道">
-                      <el-option v-for="ch in selected" :key="ch.id" :label="`CH${ch.id+1} · ${ch.name}`" :value="ch.id" />
+                      <el-option v-for="ch in selected" :key="ch.id" :label="`CH${ch.id+1} · ${ch.name}`" :value="ch.id" :disabled="ch.id === xyX" />
                     </el-select>
                   </label>
                 </div>
@@ -1177,7 +1186,7 @@ async function exportCsv() {
               <el-checkbox v-model="injector.invertX">水平反向</el-checkbox>
               <el-checkbox v-model="injector.invertY">垂直反向</el-checkbox>
             </div>
-            <p class="injector-note">中心和比例可在采集中调整；会清空旧坐标的余辉。亮度、点大小和余辉可直接调节，不改动录制数据。</p>
+            <p class="injector-note">中心和比例调整时会重新投影保留点；TTL 条件变化会重新累积。</p>
           </section>
         </div>
         <div class="injector-settings-footer">

@@ -122,7 +122,7 @@ class CrtDensity {
     std::vector<std::uint64_t> lastHit_;
     std::uint64_t latestSample_ = 0;
     double rate_ = 1.0;
-    bool cappedByCount_ = false;
+    std::optional<std::uint64_t> lastCountEviction_;
     Clock::time_point lastBounds_ {};
     std::array<double, 4> bounds_{};
     bool haveBounds_ = false;
@@ -150,12 +150,17 @@ class CrtDensity {
         if (c_.window != "count") {
             const auto duration = ageLimit();
             while (size_ && now >= oldest().sample && now - oldest().sample >= duration) evict();
-            if (size_ < c_.pointLimit) cappedByCount_ = false;
         }
-        while (size_ > c_.pointLimit) { evict(); cappedByCount_ = true; }
+        while (size_ > c_.pointLimit) {
+            lastCountEviction_ = oldest().sample;
+            evict();
+        }
     }
     void retain(float x, float y, std::uint64_t sample, std::uint32_t pos) {
-        if (size_ >= c_.pointLimit) { evict(); cappedByCount_ = true; }
+        if (size_ >= c_.pointLimit) {
+            lastCountEviction_ = oldest().sample;
+            evict();
+        }
         ring_[(head_ + size_) % MaxPoints] = {sample, x, y, pos};
         ++size_;
         if (pos != Outside) {
@@ -207,7 +212,6 @@ public:
                 }
             }
         }
-        cappedByCount_ = false;
         expire(latestSample_);
         lastBounds_ = {};
         haveBounds_ = false;
@@ -332,7 +336,8 @@ public:
           << ",\"occupied_pixels\":" << occupied << ",\"peak_hits\":" << peak
           << ",\"point_limit\":" << c_.pointLimit
           << ",\"coverage_s\":" << std::setprecision(9) << span
-          << ",\"count_limited\":" << (cappedByCount_ && c_.window != "count" ? "true" : "false")
+          << ",\"count_limited\":" << (c_.window != "count" && lastCountEviction_ &&
+                  latestSample_ - *lastCountEviction_ < ageLimit() ? "true" : "false")
           << ",\"processed\":" << input_ << ",\"visible\":" << visible_
           << ",\"blanked\":" << hidden_ << ",\"unknown\":" << unknown_
           << ",\"invalid\":" << invalid_ << ",\"out_of_range\":" << outside_
