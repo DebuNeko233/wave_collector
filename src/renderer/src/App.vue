@@ -3,14 +3,15 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } 
 import { ElMessage } from 'element-plus'
 import {
   Monitor, Scissor, DataLine, FolderOpened, VideoPlay, VideoPause,
-  Download, ArrowDown, ArrowUp, Setting
+  Download, ArrowDown, ArrowUp, Setting, Aim
 } from '@element-plus/icons-vue'
 import type { AcqEvent, RecordingConfig, ExportConfig } from '../../preload/index'
 import { supportedSampleRates, preferredSampleRate } from './sampleRates'
 import { InjectorCRT, injectorDefaults, type InjectorConfig } from './injectorCRT'
 import {
   ScopeHistory, defaultScopeDisplay, TIME_DIV_SECONDS, VOLTS_DIV,
-  scopeWindow, projectEnvelope, projectPlateaus, projectPlateauEdges, autoVoltsPerDiv, scopeY
+  scopeWindow, projectEnvelope, projectPlateaus, projectPlateauEdges, autoVoltsPerDiv, scopeY,
+  stepScopeTimeDivision
 } from './scopeDisplay'
 
 type Channel = { id: number; enabled: boolean; name: string; color: string }
@@ -151,6 +152,33 @@ function autoScope() {
     scopeDisplay.centerVolts[id] = 0
   }
   scheduleDraw()
+}
+function onScopeWheel(event: WheelEvent) {
+  if (scopeMode.value !== 'overlay' && scopeMode.value !== 'stack') return
+  if (!scopeHistory.latest) return
+  const delta = event.deltaY || event.deltaX
+  if (!delta) return
+  event.preventDefault()
+  if (event.shiftKey) {
+    scopeDisplay.horizontalShiftDiv = Math.max(0, Math.min(50,
+      scopeDisplay.horizontalShiftDiv + (delta > 0 ? 1 : -1)))
+  } else {
+    scopeDisplay.secondsPerDiv = stepScopeTimeDivision(
+      scopeDisplay.secondsPerDiv, scopeHistory.latest, delta > 0 ? 1 : -1)
+  }
+}
+function onScopeKeydown(event: KeyboardEvent) {
+  if (page.value !== 'capture' || scopeMode.value === 'injector' ||
+      event.ctrlKey || event.metaKey || event.altKey || event.repeat) return
+  const target = event.target
+  if (target instanceof HTMLElement &&
+      (target.isContentEditable || target.closest(
+        'input, textarea, select, button, [role="combobox"], [role="slider"]'))) return
+  if (event.code === 'Space') {
+    event.preventDefault()
+    scopeDisplay.held = !scopeDisplay.held
+  } else if (event.code === 'KeyA') autoScope()
+  else if (event.code === 'KeyG') scopeDisplay.showGrid = !scopeDisplay.showGrid
 }
 function clearScope() {
   scopeHistory.clear()
@@ -619,6 +647,7 @@ onMounted(async () => {
     } catch { /* ignore invalid saved settings */ }
   }
   window.addEventListener('resize', scheduleDraw)
+  window.addEventListener('keydown', onScopeKeydown)
   if (scopeViewport.value) {
     resizeObserver = new ResizeObserver(scheduleDraw)
     resizeObserver.observe(scopeViewport.value)
@@ -642,6 +671,7 @@ onBeforeUnmount(() => {
   unsubscribe?.()
   resizeObserver?.disconnect()
   window.removeEventListener('resize', scheduleDraw)
+  window.removeEventListener('keydown', onScopeKeydown)
   if (crtTimer) clearInterval(crtTimer)
   if (crtChangeTimer) clearTimeout(crtChangeTimer)
 })
@@ -790,19 +820,35 @@ async function exportCsv() {
                   </label>
                 </div>
                 <div v-else-if="scopeMode === 'injector'" class="implant-mode-note">
-                  X CH{{ injector.xChannel + 1 }} · Y CH{{ injector.yChannel + 1 }} · TTL CH{{ injector.ttlChannel + 1 }}
+                  <span class="implant-channel-map">X CH{{ injector.xChannel + 1 }} · Y CH{{ injector.yChannel + 1 }} · TTL CH{{ injector.ttlChannel + 1 }}</span>
                   <el-button link size="small" @click="page = 'settings'">设置</el-button>
                   <el-button link size="small" :disabled="!bridgeReady || live || replaying" @click="replayExisting">导入回放</el-button>
                   <el-button v-if="lastReplayPath" link size="small" :disabled="live || replaying" @click="rebuildReplay()">按新设置重绘</el-button>
                 </div>
-                <div v-else class="trace-legend">
-                  <span v-for="ch in selected" :key="ch.id" class="trace-key"><i :style="{ background: ch.color }"></i>{{ ch.name }}</span>
+                <div v-else class="trace-legend" role="group" aria-label="调节通道">
+                  <button v-for="ch in selected" :key="ch.id" type="button" class="trace-key"
+                    :class="{ focused: scopeDisplay.adjustChannel === ch.id }"
+                    :aria-pressed="scopeDisplay.adjustChannel === ch.id"
+                    :title="'选择 CH' + (ch.id + 1) + ' 调节垂直档位'"
+                    @click="scopeDisplay.adjustChannel = ch.id">
+                    <i :style="{ background: ch.color }"></i>{{ ch.name }}
+                  </button>
+                </div>
+                <div v-if="scopeMode !== 'injector'" class="scope-toolbar-tools" role="group" aria-label="显示快捷操作">
+                  <el-button :icon="Aim" size="small" title="自动适配（A）"
+                    aria-label="自动适配" @click="autoScope" />
+                  <el-button :icon="scopeDisplay.held ? VideoPlay : VideoPause" size="small"
+                    :title="scopeDisplay.held ? '继续画面（空格）' : '暂停画面（空格）'"
+                    :aria-label="scopeDisplay.held ? '继续画面' : '暂停画面'"
+                    @click="scopeDisplay.held = !scopeDisplay.held" />
                 </div>
                 <el-segmented v-model="scopeMode" class="scope-mode" :options="[{ label: '叠加', value: 'overlay' }, { label: '分轨', value: 'stack' }, { label: 'XY', value: 'xy', disabled: selected.length < 2 }, { label: '注入机', value: 'injector' }]" size="small" />
               </div>
             </div>
             <div ref="scopeViewport" class="scope-viewport">
-              <canvas ref="scopeCanvas" class="scope-canvas"></canvas>
+              <canvas ref="scopeCanvas" class="scope-canvas"
+                :title="scopeMode === 'overlay' || scopeMode === 'stack' ? '滚轮缩放时基 · Shift+滚轮平移' : undefined"
+                @wheel="onScopeWheel"></canvas>
               <div v-if="scopeMode === 'injector'" class="crt-control-pad">
                 <button title="向左平移" @click="panCrt(-48,0)">←</button>
                 <button title="向上平移" @click="panCrt(0,-48)">↑</button>
