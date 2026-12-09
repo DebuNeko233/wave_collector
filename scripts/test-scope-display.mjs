@@ -68,6 +68,10 @@ assert.deepEqual(strokes.map(s => [s.x0, s.x1]), [
   [0,300], [400,700], [700,900]
 ])
 assert.ok(strokes[0].volts > 2 && strokes[1].volts < .02)
+const { projectPlateauEdges } = await import('../src/renderer/src/scopeDisplay.ts')
+const edges = projectPlateauEdges(strokes, .025)
+assert.deepEqual(edges, [{ x: 700, from: strokes[1].volts, to: strokes[2].volts }],
+  'Adjacent measured flat bins must have the square-wave vertical transition')
 assert.ok(!strokes.some(s => s.x0 < 400 && s.x1 > 300),
   'Do not join high level to low level across a switching transition')
 
@@ -82,4 +86,6 @@ assert.ok(!acrossGap.some(s => s.x0 < 1200 && s.x1 > 1000),
   'A missing NORMAL acquisition window must remain blank')
 assert.ok(acrossGap.some(s => s.x0 === 1200 && s.x1 === 1300),
   'Following valid window should display its own flat level')
+assert.ok(projectPlateauEdges(acrossGap, .025).every(edge => edge.x !== 1200),
+  'Do not connect a different trigger window, even with a constant level')
 console.log('PASS: measured square-wave horizontal plateaus, vertical edges and unbridged gaps')
