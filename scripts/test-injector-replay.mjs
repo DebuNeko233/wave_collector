@@ -216,10 +216,11 @@ try {
       '--mask','7','--max-seconds','3','--segment-seconds','5','--segment-mb','2',
       '--output',tmp,'--names','X|Y|TTLB|CH4',
       '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-ttl','2',
-      '--crt-gate','high','--crt-width','800','--crt-height','500'],
+      '--crt-gate','high','--crt-width','800','--crt-height','500',
+      '--crt-window','count','--crt-points','20000'],
       { cwd: root, windowsHide: true, stdio: ['pipe','pipe','pipe'] })
     const events = []
-    let buffer = '', stderr = '', requested = false
+    let buffer = '', stderr = '', requested = false, shrunk = false
     const timer = setTimeout(() => { child.kill(); reject(new Error('CRT live update timeout')) }, 10000)
     child.stderr.on('data', chunk => { stderr += String(chunk) })
     child.stdout.on('data', chunk => {
@@ -238,7 +239,15 @@ try {
             'crt --crt-enabled 1 --crt-x 0 --crt-y 1 --crt-ttl 2 --crt-delay 0' +
             ' --crt-width 800 --crt-height 500 --crt-center-x 0.5 --crt-center-y -0.25' +
             ' --crt-px-x 240 --crt-px-y 240 --crt-gate low --crt-threshold 0.2' +
-            ' --crt-invert-x 0 --crt-invert-y 0\n')
+            ' --crt-invert-x 0 --crt-invert-y 0 --crt-window count --crt-points 20000 --crt-request 1\n')
+        } else if (message.type === 'crt_density' && message.generation === 1 &&
+                   message.retained_points > 1000 && !shrunk) {
+          shrunk = true
+          child.stdin.write(
+            'crt --crt-enabled 1 --crt-x 0 --crt-y 1 --crt-ttl 2 --crt-delay 0' +
+            ' --crt-width 800 --crt-height 500 --crt-center-x 0.1 --crt-center-y -0.1' +
+            ' --crt-px-x 180 --crt-px-y 180 --crt-gate low --crt-threshold 0.2' +
+            ' --crt-window count --crt-points 1000 --crt-request 2\n')
         }
       }
     })
@@ -251,6 +260,11 @@ try {
   })
   assert.ok(dynamic.some(e => e.type === 'crt_reconfigured' && e.generation === 1))
   assert.ok(dynamic.some(e => e.type === 'crt_density' && e.generation === 1))
+  const afterShrink = dynamic.filter(e=>e.type==='crt_density'&&e.generation===2)
+  assert.ok(afterShrink.length, 'Live point-budget shrink must be acknowledged')
+  assert.ok(afterShrink.every(e=>e.request_id===2&&e.retained_points<=1000))
+  assert.equal(afterShrink.at(-1).retained_points,1000)
+  decodeWindow(afterShrink.at(-1))
   const dynamicStop = dynamic.find(e => e.type === 'stopped')
   assert.ok(dynamicStop && dynamicStop.written === dynamicStop.captured)
 

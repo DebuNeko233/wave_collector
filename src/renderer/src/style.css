@@ -206,3 +206,8 @@ button{cursor:pointer}
 .point-canvas:active{cursor:grabbing}
 .scope-toolbar-tools>.el-button:not(.is-disabled):not(.is-link){flex-shrink:0}
 .scope-toolbar-tools>.el-button:not(:has(.el-icon)){width:auto;padding:0 7px}
+
+.point-viewport{overflow:hidden}
+.xy-swap{flex:0 0 28px;width:28px;height:28px;border:1px solid #344c60;border-radius:6px;background:#203143;color:#b9d4e5;padding:0;font-size:18px}
+.xy-swap:hover:not(:disabled){background:#29495f}
+.xy-swap:disabled{opacity:.45;cursor:default}

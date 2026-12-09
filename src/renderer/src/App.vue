@@ -46,6 +46,15 @@ const isPointMode = computed(() => scopeMode.value === 'xy' || scopeMode.value =
 const activeAppearance = computed(() => scopeMode.value === 'injector' ? injector : xyAppearance)
 const activeWindow = computed(() => scopeMode.value === 'injector' ? injectorWindow : xyWindow)
 const pointHeld = ref(false)
+const xyGrid = ref(true)
+const injectorGrid = ref(false)
+const activePointGrid = computed({
+  get: () => scopeMode.value === 'injector' ? injectorGrid.value : xyGrid.value,
+  set: (value: boolean) => {
+    if (scopeMode.value === 'injector') injectorGrid.value = value
+    else xyGrid.value = value
+  }
+})
 const cloudRequest = ref(0)
 const clearToken = ref(0)
 const retained = reactive({ points: 0, inView: 0, pixels: 0, seconds: 0, limited: false })
@@ -119,8 +128,15 @@ function clearPointCloud() {
   pointHeld.value = false
   resetInjectorView()
   clearToken.value = (clearToken.value + 1) % 2147483647
-  needsReplay.value = false
+  needsReplay.value = !live.value && Boolean(lastReplayPath.value)
 }
+function swapXY() {
+  if (pointHeld.value || replaying.value) return
+  const previous = xyX.value
+  xyX.value = xyY.value
+  xyY.value = previous
+}
+const dragPreview = reactive({ x: 0, y: 0 })
 let dragPoint: { id: number, x: number, y: number, dx: number, dy: number } | null = null
 function pointDragStart(e: PointerEvent) {
   if (!isPointMode.value || e.button !== 0 || pointHeld.value || replaying.value) return
@@ -132,18 +148,22 @@ function pointDragMove(e: PointerEvent) {
   if (!dragPoint || e.pointerId !== dragPoint.id) return
   dragPoint.dx = e.clientX - dragPoint.x
   dragPoint.dy = e.clientY - dragPoint.y
-  // Apply a single native reprojection on release, not on every mousemove.
+  // Move the existing raster as a visual preview. Reproject real samples
+  // just once on release, rather than spending native CPU on every mousemove.
+  dragPreview.x = dragPoint.dx
+  dragPreview.y = dragPoint.dy
 }
 function pointDragEnd(e: PointerEvent) {
   if (!dragPoint || e.pointerId !== dragPoint.id) return
   const drag = dragPoint; dragPoint = null
+  dragPreview.x = dragPreview.y = 0
   const el = e.currentTarget as HTMLCanvasElement
   if (el.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId)
   const rect = el.getBoundingClientRect()
   const scale = Math.min(rect.width / 800, rect.height / 500) || 1
   if (Math.abs(drag.dx) + Math.abs(drag.dy) > 2) panCrt(drag.dx / scale, drag.dy / scale)
 }
-function pointDragCancel() { dragPoint = null }
+function pointDragCancel() { dragPoint = null; dragPreview.x = dragPreview.y = 0 }
 function onPointWheel(e: WheelEvent) {
   if (!isPointMode.value) { onScopeWheel(e); return }
   e.preventDefault()
@@ -257,7 +277,10 @@ function onScopeKeydown(event: KeyboardEvent) {
     if (isPointMode.value) pointHeld.value = !pointHeld.value
     else scopeDisplay.held = !scopeDisplay.held
   } else if (event.code === 'KeyA') autoScope()
-  else if (event.code === 'KeyG') scopeDisplay.showGrid = !scopeDisplay.showGrid
+  else if (event.code === 'KeyG') {
+    if (isPointMode.value) activePointGrid.value = !activePointGrid.value
+    else scopeDisplay.showGrid = !scopeDisplay.showGrid
+  }
 }
 function clearScope() {
   scopeHistory.clear()
@@ -324,6 +347,32 @@ function drawScope() {
     ctx.fillStyle = a.background === 'white' ? '#ffffff' : '#070d0f'
     ctx.fillRect(0, 0, width, height)
     crt.paint(ctx, width, height, a)
+    if (activePointGrid.value) {
+      const scale = Math.min(width / 800, height / 500)
+      const rw = 800 * scale, rh = 500 * scale
+      const ox = (width - rw) / 2, oy = (height - rh) / 2
+      ctx.save()
+      ctx.lineWidth = 1
+      for (let i = 0; i <= 10; i++) {
+        ctx.strokeStyle = a.background === 'white'
+          ? (i === 5 ? 'rgba(40,70,60,.22)' : 'rgba(40,70,60,.10)')
+          : (i === 5 ? 'rgba(140,180,166,.23)' : 'rgba(140,180,166,.09)')
+        ctx.beginPath()
+        ctx.moveTo(ox + rw * i / 10, oy)
+        ctx.lineTo(ox + rw * i / 10, oy + rh)
+        ctx.stroke()
+      }
+      for (let i = 0; i <= 8; i++) {
+        ctx.strokeStyle = a.background === 'white'
+          ? (i === 4 ? 'rgba(40,70,60,.22)' : 'rgba(40,70,60,.10)')
+          : (i === 4 ? 'rgba(140,180,166,.23)' : 'rgba(140,180,166,.09)')
+        ctx.beginPath()
+        ctx.moveTo(ox, oy + rh * i / 8)
+        ctx.lineTo(ox + rw, oy + rh * i / 8)
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
     ctx.textAlign = 'left'
     ctx.font = '12px "Microsoft YaHei UI", system-ui, sans-serif'
     ctx.fillStyle = a.background === 'dark' ? '#ffbe87' : '#985013'
@@ -558,6 +607,10 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       captured.value = event.captured || 0; written.value = event.written || 0
       live.value = false; stopping.value = false
       log(displayOnly.value ? '仅显示已停止' : `写入完成 · ${formatCount(written.value)} 帧`)
+      if (!displayOnly.value && event.folder && written.value > 0) {
+        lastReplayPath.value = event.folder
+        lastReplayMode.value = scopeMode.value === 'xy' ? 'xy' : 'injector'
+      }
       displayOnly.value = false
       break
     case 'process_exit':
@@ -600,19 +653,27 @@ watch(crtGeometryKey, () => {
         log('显示标定更新失败：' + String(error), 'error')
       })
     }, 120)
-  } else if (!replaying.value && isPointMode.value && lastReplayPath.value && cloudHasData.value) {
-    needsReplay.value = true
+  } else if (!replaying.value && isPointMode.value) {
+    if (lastReplayPath.value && cloudHasData.value) {
+      needsReplay.value = true
+      // Reject a final old snapshot that was waiting for its IPC ACK.
+      cloudRequest.value = (cloudRequest.value + 1) % 2147483647
+      resetInjectorView()
+    } else if (!lastReplayPath.value && cloudHasData.value) {
+      resetInjectorView()
+    }
   }
 })
 watch(scopeMode, () => {
+  pointDragCancel()
   pointHeld.value = false
   resetInjectorView()
   if (isPointMode.value && !live.value && lastReplayPath.value) needsReplay.value = true
 })
-watch([xyAppearance, xyWindow, injectorWindow], () => {
+watch([xyAppearance, xyWindow, injectorWindow, xyGrid, injectorGrid], () => {
   try {
     localStorage.setItem('wave-collector-point-settings', JSON.stringify({
-      xyAppearance, xyWindow, injectorWindow
+      xyAppearance, xyWindow, injectorWindow, xyGrid: xyGrid.value, injectorGrid: injectorGrid.value
     }))
   } catch { /* local settings storage unavailable */ }
   scheduleDraw()
@@ -657,6 +718,8 @@ onMounted(async () => {
       }
       readWindow(xyWindow, stored.xyWindow)
       readWindow(injectorWindow, stored.injectorWindow)
+      if (typeof stored.xyGrid === 'boolean') xyGrid.value = stored.xyGrid
+      if (typeof stored.injectorGrid === 'boolean') injectorGrid.value = stored.injectorGrid
       if (stored.xyAppearance) {
         for (const key of ['centerXV','centerYV','pixelsPerVX','pixelsPerVY',
           'brightness','pointSizePx','persistenceSeconds'] as const) {
@@ -908,6 +971,7 @@ async function exportCsv() {
                       <el-option v-for="ch in selected" :key="ch.id" :label="`CH${ch.id+1} · ${ch.name}`" :value="ch.id" :disabled="ch.id === xyX" />
                     </el-select>
                   </label>
+                  <button class="xy-swap" type="button" title="互换 X/Y" aria-label="互换 X/Y" :disabled="pointHeld || replaying" @click="swapXY">⇄</button>
                 </div>
                 <div v-else-if="scopeMode === 'injector'" class="implant-mode-note">
                   <span class="implant-channel-map">X CH{{ injector.xChannel + 1 }} · Y CH{{ injector.yChannel + 1 }} · TTL CH{{ injector.ttlChannel + 1 }}</span>
@@ -939,8 +1003,9 @@ async function exportCsv() {
                 <el-segmented v-model="scopeMode" class="scope-mode" :options="[{ label: '叠加', value: 'overlay' }, { label: '分轨', value: 'stack' }, { label: 'XY', value: 'xy', disabled: selected.length < 2 }, { label: '注入机', value: 'injector' }]" size="small" />
               </div>
             </div>
-            <div ref="scopeViewport" class="scope-viewport">
+            <div ref="scopeViewport" class="scope-viewport" :class="{ 'point-viewport': isPointMode }">
               <canvas ref="scopeCanvas" class="scope-canvas"
+                :style="isPointMode ? { transform: 'translate(' + dragPreview.x + 'px,' + dragPreview.y + 'px)' } : undefined"
                 :class="{ 'point-canvas': isPointMode }"
                 :title="isPointMode ? '拖动平移 · 滚轮缩放 · Shift/ Ctrl 单轴缩放' : '滚轮缩放时基 · Shift+滚轮平移'"
                 @wheel="onPointWheel" @pointerdown="pointDragStart" @pointermove="pointDragMove"
@@ -1101,8 +1166,8 @@ async function exportCsv() {
                 <div class="field"><label>背景</label><el-segmented v-model="activeAppearance.background" block :options="[{ label: '深色', value: 'dark' }, { label: '白色', value: 'white' }]" /></div>
               </div>
               <div class="scope-switches">
-                <label><span>冻结画面</span><el-switch v-model="pointHeld" size="small" /></label>
-                <el-button link size="small" :disabled="replaying" @click="clearPointCloud">清屏</el-button>
+                <label><span>网格</span><el-switch v-model="activePointGrid" size="small" /></label>
+                <label><span>冻结</span><el-switch v-model="pointHeld" size="small" /></label>
               </div>
             </section>
 
