@@ -10,7 +10,7 @@ import { supportedSampleRates, preferredSampleRate } from './sampleRates'
 import { InjectorCRT, injectorDefaults, type InjectorConfig } from './injectorCRT'
 import {
   ScopeHistory, defaultScopeDisplay, TIME_DIV_SECONDS, VOLTS_DIV,
-  scopeWindow, projectEnvelope, projectPlateaus, autoVoltsPerDiv, scopeY
+  scopeWindow, projectEnvelope, projectPlateaus, projectPlateauEdges, autoVoltsPerDiv, scopeY
 } from './scopeDisplay'
 
 type Channel = { id: number; enabled: boolean; name: string; color: string }
@@ -382,12 +382,22 @@ function drawScope() {
     ctx.beginPath()
     // Each horizontal segment belongs to a *measured* low-variation bin/run,
     // clipped to its own acquisition interval. Missing data stays blank.
-    for (const segment of projectPlateaus(scopeHistory.slices, id, windowRange,
-      plotColumns, flatTolerance)) {
+    const plateaus = projectPlateaus(scopeHistory.slices, id, windowRange,
+      plotColumns, flatTolerance)
+    for (const segment of plateaus) {
       const y = scopeY(segment.volts, scopeDisplay.centerVolts[id],
         voltsDiv, center, pixelsDiv)
       ctx.moveTo(left + segment.x0 * gridWidth / plotColumns, y)
       ctx.lineTo(left + segment.x1 * gridWidth / plotColumns, y)
+    }
+    // A level changes exactly at a bucket boundary only when there are
+    // adjoining real samples. Never bridge different hardware trigger windows.
+    for (const edge of projectPlateauEdges(plateaus, flatTolerance)) {
+      const x = left + edge.x * gridWidth / plotColumns
+      ctx.moveTo(x, scopeY(edge.from, scopeDisplay.centerVolts[id],
+        voltsDiv, center, pixelsDiv))
+      ctx.lineTo(x, scopeY(edge.to, scopeDisplay.centerVolts[id],
+        voltsDiv, center, pixelsDiv))
     }
     ctx.stroke()
     ctx.restore()
