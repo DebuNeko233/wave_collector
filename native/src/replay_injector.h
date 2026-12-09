@@ -113,12 +113,13 @@ static CsvReplayLayout describeCsv(const fs::path& path) {
     return schema;
 }
 static void emitReplayStart(double rate, int mask, std::uint64_t frames,
-                            int ttlChannel, const std::string& source) {
+                            int ttlChannel, const std::string& source, bool densityEnabled) {
     std::ostringstream o;
     o << "{\"type\":\"replay_started\",\"source\":" << quoted(source)
       << ",\"channel_mask\":" << mask << ",\"rate\":" << std::setprecision(14) << rate
       << ",\"total_frames\":" << frames
       << ",\"ttl_present\":" << ((mask & (1 << ttlChannel)) ? "true" : "false")
+      << ",\"crt_density_active\":" << (densityEnabled ? "true" : "false")
       << ",\"hardware_continuity_verified\":false}";
     send(o.str());
 }
@@ -129,6 +130,7 @@ static void emitReplayDone(std::uint64_t total, std::uint64_t sampled, std::uint
          ",\"display_decimated\":true}");
 }
 static int replayInjector(const Args& args) {
+    const CrtConfig crt = crtConfiguration(args);
     const auto input = fromUtf8(args.get("--input"));
     if (input.empty()) throw std::runtime_error("--input is required for CRT replay");
     const int ttlChannel = static_cast<int>(args.integer("--display-ttl-channel", 2, 0, 3));
@@ -156,7 +158,9 @@ static int replayInjector(const Args& args) {
             auto it = std::find(schema.physical.begin(), schema.physical.end(), ch);
             colForChannel.push_back(schema.column[static_cast<std::size_t>(it - schema.physical.begin())]);
         }
-        emitReplayStart(schema.sampleRateHz, mask, schema.count, ttlChannel, "csv");
+        emitReplayStart(schema.sampleRateHz, mask, schema.count, ttlChannel, "csv", crt.enabled);
+        std::unique_ptr<CrtDensity> density;
+        if (crt.enabled) density = std::make_unique<CrtDensity>(crt, mask);
         std::ifstream in(input);
         std::string line;
         std::getline(in, line);
@@ -178,7 +182,7 @@ static int replayInjector(const Args& args) {
                 b.start = row;
                 blockIndex = row / blockFrames;
             }
-            if (blockIndex % chooseEvery == 0) {
+            if (density || blockIndex % chooseEvery == 0) {
                 for (int c : colForChannel)
                     b.data.push_back(static_cast<float>(
                         parseReplayNumber(cells[c], "voltage") * schema.unitScale));
@@ -186,10 +190,15 @@ static int replayInjector(const Args& args) {
             }
             ++row;
             if (row % blockFrames == 0 || row == schema.count) {
-                if (b.frames) emit(b, mask, schema.sampleRateHz);
+                if (density && b.frames) density->add(b);
+                if (b.frames && blockIndex % chooseEvery == 0) {
+                    emit(b, mask, schema.sampleRateHz);
+                    if (density) send(density->packet());
+                }
             }
         }
         if (row != schema.count) throw std::runtime_error("CSV changed while replaying");
+        if (density) send(density->packet(true));
         emitReplayDone(schema.count, displayed, packets);
         return 0;
     }
@@ -201,7 +210,9 @@ static int replayInjector(const Args& args) {
     std::uint64_t blocks = 0;
     for (const auto& file : files) blocks += (file.frames + blockFrames - 1) / blockFrames;
     const auto chooseEvery = std::max<std::uint64_t>(1, (blocks + maxPackets - 1) / maxPackets);
-    emitReplayStart(rate, mask, total, ttlChannel, "zwraw");
+    emitReplayStart(rate, mask, total, ttlChannel, "zwraw", crt.enabled);
+    std::unique_ptr<CrtDensity> density;
+    if (crt.enabled) density = std::make_unique<CrtDensity>(crt, mask);
     std::uint64_t index = 0, blockIndex = 0;
     for (const auto& file : files) {
         std::ifstream in(file.path, std::ios::binary);
@@ -209,7 +220,7 @@ static int replayInjector(const Args& args) {
         for (std::uint64_t pos = 0; pos < file.frames; pos += blockFrames, ++blockIndex) {
             const auto count = static_cast<std::size_t>(
                 std::min<std::uint64_t>(blockFrames, file.frames - pos));
-            if (blockIndex % chooseEvery == 0) {
+            if (density || blockIndex % chooseEvery == 0) {
                 Block b;
                 b.start = index + pos;
                 b.frames = count;
@@ -219,11 +230,16 @@ static int replayInjector(const Args& args) {
                 if (!in.read(reinterpret_cast<char*>(b.data.data()),
                              static_cast<std::streamsize>(b.data.size() * sizeof(float))))
                     throw std::runtime_error("CRT replay file read failed");
-                emit(b, mask, rate);
+                if (density) density->add(b);
+                if (blockIndex % chooseEvery == 0) {
+                    emit(b, mask, rate);
+                    if (density) send(density->packet());
+                }
             }
         }
         index += file.frames;
     }
+    if (density) send(density->packet(true));
     emitReplayDone(total, displayed, packets);
     return 0;
 }
