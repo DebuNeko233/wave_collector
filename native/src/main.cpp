@@ -417,6 +417,8 @@ static int record(const Args& args) {
     // CRT preview has its own small nonblocking queue. The worker consumes
     // ALL delivered ADC frames and emits at most 10 density packets per second.
     // If it falls behind, visible missed frames are reported, never hidden.
+    auto started = Clock::now();
+    std::atomic<std::uint64_t> capturedFrames{0};
     std::unique_ptr<BlockQueue> crtQueue;
     std::thread crtWorker;
     std::atomic<uint64_t> crtDropped{0};
@@ -429,6 +431,8 @@ static int record(const Args& args) {
                 std::uint64_t generation = 0;
                 auto density = std::make_unique<CrtDensity>(crtConfig, mask);
                 auto lastEmission = Clock::now();
+                auto lastScopePreview = lastEmission;
+                auto lastMetrics = lastEmission;
                 Block next;
                 while (crtQueue->pop(next)) {
                     CrtConfig newer;
@@ -451,6 +455,25 @@ static int record(const Args& args) {
                     }
                     density->add(next);
                     const auto now = Clock::now();
+                    // Scope preview also runs in the CRT worker; acquisition
+                    // must never block serializing JSON or Electron output.
+                    if (now - lastScopePreview >= std::chrono::milliseconds(250)) {
+                        preview(next, mask, rate, displayTTLChannel, displayTTLDelay);
+                        lastScopePreview = now;
+                    }
+                    if (now - lastMetrics >= std::chrono::seconds(1)) {
+                        std::ostringstream o;
+                        o << "{\"type\":\"stats\",\"captured\":" << capturedFrames.load()
+                          << ",\"written\":" << written.load()
+                          << ",\"pending_blocks\":" << queue.size()
+                          << ",\"display_pending_blocks\":" << crtQueue->size()
+                          << ",\"display_dropped_frames\":" << crtDropped.load()
+                          << ",\"disk_free_bytes\":" << diskAvailable.load()
+                          << ",\"elapsed_s\":" << std::fixed << std::setprecision(2)
+                          << std::chrono::duration<double>(now - started).count() << '}';
+                        send(o.str());
+                        lastMetrics = now;
+                    }
                     if (now - lastEmission >= std::chrono::milliseconds(125)) {
                         density->dropped(crtDropped.load());
                         send(density->packet(false, generation));
@@ -490,7 +513,6 @@ static int record(const Args& args) {
         }
     }).detach();
     uint64_t frames = 0; auto lastPreview = Clock::now(); auto lastProgress = lastPreview;
-    auto started = Clock::now();
     try {
         while (!shouldStop) {
             Block b; b.start = frames;
@@ -499,6 +521,7 @@ static int record(const Args& args) {
             // Validate data before queue; a broken buffer must not be recorded as valid.
             if (b.data.size() != b.frames * ch.size()) throw std::runtime_error("Device buffer length mismatch");
             frames += b.frames;
+            capturedFrames.store(frames);
             if (crtQueue) {
                 {
                     std::lock_guard lock(crtLive.mutex);
@@ -507,12 +530,12 @@ static int record(const Args& args) {
                 if (!crtQueue->tryPush(b)) crtDropped.fetch_add(b.frames);
             }
             auto now = Clock::now();
-            if (now - lastPreview >= std::chrono::milliseconds(100)) {
+            if (!crtQueue && now - lastPreview >= std::chrono::milliseconds(100)) {
                 preview(b, mask, rate, displayTTLChannel, displayTTLDelay);
                 lastPreview = now;
             }
             if (!queue.push(std::move(b))) throw std::runtime_error("Recorder buffer overflow: disk too slow, recording stopped");
-            if (now - lastProgress >= std::chrono::seconds(1)) {
+            if (!crtQueue && now - lastProgress >= std::chrono::seconds(1)) {
                 std::ostringstream o;
                 o << "{\"type\":\"stats\",\"captured\":" << frames << ",\"written\":" << written.load()
                   << ",\"pending_blocks\":" << queue.size()
