@@ -30,7 +30,15 @@ const page = ref<'capture' | 'splitter' | 'settings'>('capture')
 const scopeMode = ref<'overlay' | 'stack' | 'xy' | 'injector'>('overlay')
 const injector = reactive<InjectorConfig>({ ...injectorDefaults })
 const crt = new InjectorCRT()
-const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0 })
+const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0, dropped: 0 })
+const crtFullFrame = ref(false)
+const crtGeneration = ref(0)
+const captureSettings = ref<InjectorConfig | null>(null)
+const geometryChanged = computed(() => captureSettings.value !== null &&
+  ['xChannel','yChannel','ttlChannel','ttlMode','debugCandidate','ttlThresholdV',
+   'ttlDelaySamples','centerXV','centerYV','pixelsPerVX','pixelsPerVY',
+   'invertX','invertY'].some(key =>
+    injector[key as keyof InjectorConfig] !== captureSettings.value?.[key as keyof InjectorConfig]))
 const ttlReady = computed(() => {
   const ids = [injector.xChannel, injector.yChannel, injector.ttlChannel]
   const mask = previewSourceMask.value ?? selectedMask.value
@@ -46,7 +54,7 @@ const ttlStatusText = computed(() => {
 })
 function resetInjectorView() {
   crt.reset()
-  crtCounts.visible = crtCounts.hidden = crtCounts.unknown = crtCounts.outOfRange = 0
+  crtCounts.visible = crtCounts.hidden = crtCounts.unknown = crtCounts.outOfRange = crtCounts.dropped = 0
   scheduleDraw()
 }
 function syncInjectorStats() {
@@ -54,6 +62,7 @@ function syncInjectorStats() {
   crtCounts.hidden = crt.stats.blankedPreview
   crtCounts.unknown = crt.stats.unknownPreview
   crtCounts.outOfRange = crt.stats.outOfRange
+  crtCounts.dropped = crt.stats.clippedSamples
 }
 const xyX = ref(0)
 const xyY = ref(1)
@@ -327,6 +336,9 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       break
     case 'started':
       live.value = true; stopping.value = false; errorText.value = ''
+      crtFullFrame.value = Boolean(event.crt_density_active)
+      crtGeneration.value = 0
+      captureSettings.value = { ...injector }
       sessionPath.value = event.folder || ''
       actualRate.value = event.rate || 0
       continuity.value = event.continuity || ''
@@ -339,12 +351,28 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       pending.value = event.pending_blocks || 0
       elapsed.value = event.elapsed_s || 0
       break
+    case 'crt_reconfigured':
+      crtGeneration.value = event.generation ?? (crtGeneration.value + 1)
+      crt.reset()
+      syncInjectorStats()
+      scheduleDraw()
+      break
+    case 'crt_density':
+      if (event.data_base64 && crt.ingestDensity({
+        ...event, data: event.data_base64
+      }, injector)) {
+        syncInjectorStats()
+        scheduleDraw()
+        if (crtCounts.dropped && crtCounts.dropped % 100000 < 8192)
+          log(`显示侧已跳过 ${formatCount(crtCounts.dropped)} 帧，原始录制不受影响`, 'warn')
+      }
+      break
     case 'preview':
       preview.value = event.data || []
       previewStart.value = event.start_index || 0
       previewFrameCount.value = event.frames || 0
       acceptAlignedSamples(event.aligned_samples)
-      if (scopeMode.value === 'injector') {
+      if (scopeMode.value === 'injector' && !crtFullFrame.value) {
         crt.ingest(event.aligned_samples, event.ttl_aligned, previewChannels, injector)
         syncInjectorStats()
       }
@@ -352,11 +380,11 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       break
     case 'stopped':
       captured.value = event.captured || 0; written.value = event.written || 0
-      live.value = false; stopping.value = false
+      live.value = false; stopping.value = false; captureSettings.value = null
       log(`写入完成 · ${formatCount(written.value)} 帧`)
       break
     case 'process_exit':
-      live.value = false; stopping.value = false
+      live.value = false; stopping.value = false; captureSettings.value = null
       if (event.code !== 0) log(`采集进程异常结束，代码 ${event.code}`, 'error')
       break
     case 'error':
@@ -479,7 +507,7 @@ async function beginRecord() {
   try {
     localStorage.setItem('wave-collector-ui', JSON.stringify({ names: form.names, output: form.output }))
     await window.acquisition.record({
-      ...form, names: [...form.names], injector: { ...injector }
+      ...form, names: [...form.names], injector: { ...injector, rasterWidth: 800, rasterHeight: 500 }
     })
     live.value = true
   } catch (e) { log(String(e), 'error'); ElMessage.error(String(e)) }
@@ -494,7 +522,8 @@ async function replayExisting() {
   replaying.value = true
   try {
     await window.acquisition.replay({
-      input, ttlChannel: injector.ttlChannel, ttlDelaySamples: injector.ttlDelaySamples
+      input, ttlChannel: injector.ttlChannel, ttlDelaySamples: injector.ttlDelaySamples,
+      injector: { ...injector, rasterWidth: 800, rasterHeight: 500 }
     })
   } catch (e) { log(String(e), 'error'); ElMessage.error(String(e)) }
   finally { replaying.value = false }
@@ -591,7 +620,7 @@ async function changeSource() {
             <div ref="scopeViewport" class="scope-viewport"><canvas ref="scopeCanvas" class="scope-canvas"></canvas></div>
             <div class="scope-foot">
               <span>{{ scopeMode === 'injector' ? `有效预览 ${formatCount(crtCounts.visible)} · 消隐 ${formatCount(crtCounts.hidden)}` : scopeMode === 'xy' ? `${formatCount(xyDisplayCount)} / ${XY_MAX_POINTS} 点（显示上限）` : previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
-              <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)}` : scopeMode === 'xy' ? '同步点绘 · 完整数据正常写盘' : `${form.unit} · ${selected.length} CH` }}</span>
+              <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)} · 显示遗漏 ${formatCount(crtCounts.dropped)}` : scopeMode === 'xy' ? '同步点绘 · 完整数据正常写盘' : `${form.unit} · ${selected.length} CH` }}</span>
             </div>
           </section>
 
