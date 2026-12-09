@@ -104,7 +104,7 @@ public:
         if (xi_ < 0 || yi_ < 0)
             throw std::runtime_error("CRT X/Y channels are not enabled");
     }
-    void dropped(std::uint64_t frames) { dropped_ += frames; }
+    void dropped(std::uint64_t frames) { dropped_ = frames; }
     std::uint64_t processed() const { return input_; }
     std::uint64_t visible() const { return visible_; }
     std::uint64_t hidden() const { return hidden_; }
@@ -157,7 +157,7 @@ public:
             else ++saturated_; // Pixel hit count saturated; geometry still present.
         }
     }
-    std::string packet(bool final = false) {
+    std::string packet(bool final = false, std::uint64_t generation = 0) {
         // Adaptive lossless binary transport for uint16 per-pixel DELTA hit counts.
         // Either [uint32 index, uint16 count] pairs or full uint16 array.
         const bool dense = touched_.size() * 6 >
@@ -182,7 +182,8 @@ public:
         for (auto pos : touched_) bins_[pos] = 0;
         touched_.clear();
         std::ostringstream o;
-        o << "{\"type\":\"crt_density\",\"width\":" << c_.width
+        o << "{\"type\":\"crt_density\",\"generation\":" << generation
+          << ",\"width\":" << c_.width
           << ",\"height\":" << c_.height
           << ",\"encoding\":\"" << (dense ? "dense_u16" : "sparse_u32_u16") << "\""
           << ",\"data_base64\":\"" << crtBase64(bytes) << "\""
