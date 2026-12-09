@@ -54,7 +54,7 @@ const cloudHasData = ref(false)
 const needsReplay = ref(false)
 const lastReplayMode = ref<'xy' | 'injector'>('injector')
 const crt = new InjectorCRT()
-const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0, dropped: 0, saturated: 0 })
+const crtCounts = reactive({ dropped: 0 })
 let lastDisplayLossLog = 0
 const crtFullFrame = ref(false)
 const crtGeneration = ref(0)
@@ -170,16 +170,11 @@ function resetInjectorView() {
   retained.limited = false
   cloudBounds.value = null
   cloudHasData.value = false
-  crtCounts.visible = crtCounts.hidden = crtCounts.unknown = crtCounts.outOfRange = crtCounts.dropped = crtCounts.saturated = 0
+  crtCounts.dropped = 0
   scheduleDraw()
 }
 function syncInjectorStats() {
-  crtCounts.visible = crt.stats.visiblePreview
-  crtCounts.hidden = crt.stats.blankedPreview
-  crtCounts.unknown = crt.stats.unknownPreview
-  crtCounts.outOfRange = crt.stats.outOfRange
   crtCounts.dropped = crt.stats.clippedSamples
-  crtCounts.saturated = crt.stats.saturatedHits
 }
 const xyX = ref(0)
 const xyY = ref(1)
@@ -955,11 +950,11 @@ async function exportCsv() {
               </span>
             </div>
             <div class="scope-foot">
-              <span :title="isPointMode ? 'TTL 筛选后保留的真实采样对；多个点可能落在同一像素' : undefined">{{ isPointMode ? formatCount(retained.points) + ' / ' + formatCount(activeWindow.pointLimit) + ' 点' : previewFrameCount ? formatCount(previewFrameCount) + ' 点 / 窗口' : '未开始采集' }}</span>
+              <span :title="isPointMode ? '当前保留的同步采样对 / 点数上限' : undefined">{{ isPointMode ? formatCount(retained.points) + ' / ' + formatCount(activeWindow.pointLimit) + ' 点' : previewFrameCount ? formatCount(previewFrameCount) + ' 点 / 窗口' : '未开始采集' }}</span>
               <span v-if="(scopeMode === 'overlay' || scopeMode === 'stack') && previewFrameCount > 0"
                 class="scope-frame-index" :title="'起始帧 #' + formatCount(previewStart)">#{{ formatCount(previewStart) }}</span>
-              <span v-if="isPointMode" :title="'屏内 ' + formatCount(retained.inView) + ' 点；像素 ' + formatCount(retained.pixels) + (scopeMode === 'injector' ? '；消隐 ' + formatCount(crtCounts.hidden) + '；未判定 ' + formatCount(crtCounts.unknown) : '')">
-                {{ retained.seconds ? formatDuration(retained.seconds) : '0 s' }} · 屏内 {{ formatCount(retained.inView) }}{{ retained.limited ? ' · 点数受限' : '' }}{{ crtCounts.dropped ? ' · 遗漏 ' + formatCount(crtCounts.dropped) : '' }}
+              <span v-if="isPointMode">
+                {{ retained.seconds ? formatDuration(retained.seconds) : '0 s' }}{{ retained.points > retained.inView ? ' · 超范围 ' + formatCount(retained.points - retained.inView) + ' 点' : '' }}{{ retained.limited ? ' · 点数受限' : '' }}{{ crtCounts.dropped ? ' · 显示遗漏' : '' }}
               </span>
               <span v-else>{{ scopeDisplay.held ? '画面暂停' : (scopeHasGaps ? '预览窗口有间隔' : '分箱包络') + ' · ' + scopePacketCount + ' 组' }}</span>
             </div>
