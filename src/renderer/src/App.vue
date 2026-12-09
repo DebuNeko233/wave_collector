@@ -236,6 +236,10 @@ function formatRate(rate: number): string {
   if (rate >= 1e3) return `${Number((rate / 1e3).toFixed(3))} kSa/s`
   return `${Number(rate.toFixed(2))} Sa/s`
 }
+function formatVoltage(volts: number): string {
+  return volts < 1 ? String(Number((volts * 1000).toPrecision(3))) + ' mV' :
+    String(Number(volts.toPrecision(3))) + ' V'
+}
 function formatCount(n: number): string { return Math.max(0, n).toLocaleString('zh-CN') }
 function formatSeconds(n: number): string {
   const s = Math.max(0, Math.floor(n))
@@ -289,6 +293,7 @@ function drawScope() {
   const left = 22, right = width - 23, top = 22, bottom = height - 29
   const gridWidth = right - left, gridHeight = bottom - top
   ctx.lineWidth = 1
+  if (scopeDisplay.showGrid) {
   for (let x = 0; x <= 10; x++) {
     const px = left + x * gridWidth / 10
     ctx.strokeStyle = x === 5 ? 'rgba(108,139,170,.23)' : 'rgba(91,123,149,.115)'
@@ -299,18 +304,17 @@ function drawScope() {
     ctx.strokeStyle = y === 4 ? 'rgba(108,139,170,.23)' : 'rgba(91,123,149,.115)'
     ctx.beginPath(); ctx.moveTo(left, py + .5); ctx.lineTo(right, py + .5); ctx.stroke()
   }
+  }
   ctx.fillStyle = '#60748b'
   ctx.font = '11px Consolas, Menlo, monospace'
   if (scopeMode.value === 'xy') {
     drawXY(ctx, left, right, top, bottom)
     return
   }
-  ctx.fillText('0', left, height - 10)
-  const windowSeconds = previewFrameCount.value / (actualRate.value || form.rate || 1)
-  ctx.textAlign = 'right'
-  ctx.fillText(previewFrameCount.value ? formatDuration(windowSeconds) : 'TIME', right, height - 10)
-  ctx.textAlign = 'left'
-  if (!preview.value.length || !previewFrameCount.value) {
+  const newest = scopeHistory.latest
+  const windowRange = scopeWindow(newest, scopeDisplay.secondsPerDiv,
+    scopeDisplay.horizontalShiftDiv)
+  if (!windowRange) {
     ctx.fillStyle = '#5d7289'
     ctx.textAlign = 'center'
     ctx.font = '13px "Microsoft YaHei UI", system-ui, sans-serif'
@@ -318,56 +322,75 @@ function drawScope() {
     ctx.textAlign = 'left'
     return
   }
-  const available = previewChannels.map((id, index) => ({ id, data: preview.value[index] })).filter(x => x.data?.length)
-  const multiplier = form.unit === 'mV' ? 1000 : 1
-  let globalMaximum = 0
-  if (scopeMode.value === 'overlay') for (const line of available) {
-    for (const [minimum, maximum] of line.data) globalMaximum = Math.max(globalMaximum, Math.abs(minimum), Math.abs(maximum))
+  ctx.fillStyle = '#60748b'
+  const shift = Math.max(0, scopeDisplay.horizontalShiftDiv)
+  ctx.fillText('-' + formatDuration((shift + 10) * windowRange.secondsPerDiv),
+    left, height - 10)
+  ctx.textAlign = 'right'
+  ctx.fillText(shift > 0 ? '-' + formatDuration(shift * windowRange.secondsPerDiv)
+    : '0', right, height - 10)
+  ctx.textAlign = 'left'
+  // Pixel-column envelopes preserve observed extrema and omit unobserved time
+  // ranges. Never join independently triggered SDK windows.
+  const plotColumns = Math.max(1, Math.floor(gridWidth))
+  const plots = previewChannels.map(id => ({
+    id, p: projectEnvelope(scopeHistory.slices, id, windowRange, plotColumns)
+  })).filter(item => item.p.covered > 0)
+  if (!plots.length) {
+    ctx.fillStyle = '#5d7289'
+    ctx.textAlign = 'center'
+    ctx.fillText('当前时间范围没有预览数据', width / 2, height / 2)
+    ctx.textAlign = 'left'
+    return
   }
-  globalMaximum = Math.max(globalMaximum, 0.0005)
-  available.forEach(({ id, data }, lane) => {
-    const laneCount = scopeMode.value === 'stack' ? available.length : 1
+  let globalPeak = .0005
+  if (scopeMode.value === 'overlay') {
+    for (const { id, p } of plots)
+      globalPeak = Math.max(globalPeak, p.peak + Math.abs(scopeDisplay.centerVolts[id]))
+  }
+  plots.forEach(({ id, p }, lane) => {
+    const laneCount = scopeMode.value === 'stack' ? plots.length : 1
     const laneHeight = gridHeight / laneCount
     const laneTop = top + (scopeMode.value === 'stack' ? lane * laneHeight : 0)
     const center = laneTop + laneHeight / 2
-    let peak = globalMaximum
-    if (scopeMode.value === 'stack') {
-      peak = data.reduce((n, [lo, hi]) => Math.max(n, Math.abs(lo), Math.abs(hi)), 0)
-      peak = Math.max(peak, .0005)
-    }
-    const scale = laneHeight * .43 / (peak * 1.12)
-    const pointY = (value: number) => center - value * scale
+    const manual = scopeDisplay.voltsPerDiv[id]
+    const peak = scopeMode.value === 'stack'
+      ? Math.max(.0005, p.peak + Math.abs(scopeDisplay.centerVolts[id])) : globalPeak
+    const voltsDiv = manual > 0 ? manual : autoVoltsPerDiv(peak)
+    const pixelsDiv = laneHeight / 8
     const color = channels[id].color
     ctx.save()
-    ctx.beginPath(); ctx.rect(left, laneTop, gridWidth, laneHeight); ctx.clip()
+    ctx.beginPath()
+    ctx.rect(left, laneTop, gridWidth, laneHeight)
+    ctx.clip()
     ctx.strokeStyle = color
-    ctx.globalAlpha = .88
+    ctx.globalAlpha = .92
     ctx.lineWidth = 1.2
     ctx.beginPath()
-    data.forEach(([lo, hi], index) => {
-      const px = left + (index + .5) / data.length * gridWidth
-      ctx.moveTo(px, pointY(lo)); ctx.lineTo(px, pointY(hi))
-    })
-    ctx.stroke()
-    ctx.globalAlpha = .45
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    data.forEach(([lo, hi], index) => {
-      const px = left + (index + .5) / data.length * gridWidth
-      const y = pointY((lo + hi) / 2)
-      if (index === 0) ctx.moveTo(px, y)
-      else ctx.lineTo(px, y)
-    })
+    for (let x = 0; x < p.seen.length; ++x) {
+      if (!p.seen[x]) continue
+      const pixelX = left + (x + .5) * gridWidth / plotColumns
+      ctx.moveTo(pixelX, scopeY(p.lo[x], scopeDisplay.centerVolts[id], voltsDiv,
+        center, pixelsDiv))
+      ctx.lineTo(pixelX, scopeY(p.hi[x], scopeDisplay.centerVolts[id], voltsDiv,
+        center, pixelsDiv))
+    }
     ctx.stroke()
     ctx.restore()
     if (scopeMode.value === 'stack') {
-      ctx.fillStyle = color; ctx.font = '11px Consolas, Menlo, monospace'
-      ctx.fillText(channels[id].name, left + 10, laneTop + 18)
-      ctx.fillStyle = '#73849a';ctx.textAlign = 'right'
-      ctx.fillText(`±${Number((peak * multiplier).toFixed(2))} ${form.unit}`, right - 8, laneTop + 18)
+      ctx.fillStyle = color
+      ctx.font = '11px Consolas, Menlo, monospace'
+      ctx.fillText(channels[id].name, left + 10, laneTop + 17)
+      ctx.fillStyle = '#8297ad'
+      ctx.textAlign = 'right'
+      ctx.fillText(formatVoltage(voltsDiv) + '/格', right - 8, laneTop + 17)
       ctx.textAlign = 'left'
       if (lane > 0) {
-        ctx.strokeStyle = '#25364a';ctx.beginPath();ctx.moveTo(left, laneTop);ctx.lineTo(right, laneTop);ctx.stroke()
+        ctx.strokeStyle = '#25364a'
+        ctx.beginPath()
+        ctx.moveTo(left, laneTop)
+        ctx.lineTo(right, laneTop)
+        ctx.stroke()
       }
     }
   })
