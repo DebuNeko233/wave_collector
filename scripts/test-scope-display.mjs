@@ -34,3 +34,15 @@ assert.equal(autoVoltsPerDiv(3.5), 1)
 assert.equal(defaultScopeDisplay().voltsPerDiv.length, 4)
 assert.ok(TIME_DIV_SECONDS.length >= 15 && VOLTS_DIV.length >= 10)
 console.log('PASS: bounded real-time envelope history, visible gaps, timebase and voltage transforms')
+
+const g = new ScopeHistory(5)
+g.ingest({ start_index: 0, frames: 400, rate: 4000,
+  data: [[[-2,-1],[-1,0],[0,1],[1,3]]] }, [0])
+const range = scopeWindow(g.latest, .01, 0)
+const project = (await import('../src/renderer/src/scopeDisplay.ts')).projectEnvelope
+const raster = project(g.slices, 0, range, 100)
+assert.equal(raster.covered, 4)
+assert.equal(raster.peak, 3)
+assert.equal(raster.seen.reduce((a,b)=>a+b,0), 4)
+assert.equal(raster.lo[12], -2)
+assert.equal(raster.hi[87], 3)

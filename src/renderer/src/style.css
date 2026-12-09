@@ -161,3 +161,10 @@ button{cursor:pointer}
 .capture-start-row>.el-button{height:var(--ui-cta);margin:0;font-size:13px;font-weight:700;min-width:0}
 .capture-start-row>.el-button--primary{flex:1}
 .capture-start-row>.display-only-button{flex:0 0 78px;padding:0 7px;letter-spacing:0;font-size:12px;font-weight:600}
+
+.scope-display-settings .numeric-fields{margin-bottom:12px}
+.scope-display-settings .numeric-fields .field{margin-bottom:0}
+.scope-display-settings .group-heading{gap:8px}
+.scope-display-settings .group-heading .el-button{font-size:11px;height:24px;margin-bottom:11px;white-space:nowrap}
+.scope-switches{display:flex;justify-content:space-between;gap:14px;margin-top:12px}
+.scope-switches label{display:flex;align-items:center;gap:10px;color:#95aabd;font-size:11px}
