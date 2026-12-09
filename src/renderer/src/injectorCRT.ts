@@ -38,6 +38,7 @@ export interface InjectorStats {
   outOfRange: number
   invalid: number
   clippedSamples: number
+  saturatedHits: number
 }
 /**
  * Bounded persistence raster. No DOM point objects, no moving normalization.
@@ -55,7 +56,7 @@ export class InjectorCRT {
   private lastProcessed = 0
   readonly stats: InjectorStats = {
     totalPreview: 0, visiblePreview: 0, blankedPreview: 0,
-    unknownPreview: 0, outOfRange: 0, invalid: 0, clippedSamples: 0
+    unknownPreview: 0, outOfRange: 0, invalid: 0, clippedSamples: 0, saturatedHits: 0
   }
   reset() {
     this.grid.fill(0)
@@ -153,6 +154,7 @@ export class InjectorCRT {
     this.stats.outOfRange = event.out_of_range ?? 0
     this.stats.invalid = event.invalid ?? 0
     this.stats.clippedSamples = event.display_dropped_frames ?? 0
+    this.stats.saturatedHits = event.saturated_hits ?? 0
     return true
   }
   private decay(cfg: InjectorConfig, now = performance.now()) {

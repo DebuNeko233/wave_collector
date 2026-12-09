@@ -34,6 +34,7 @@ export type AcqEvent = {
   crt_density_active?: boolean
   generation?: number
   display_pending_blocks?: number
+  display_reset_frames?: number
   disk_free_bytes?: number
   width?: number
   height?: number

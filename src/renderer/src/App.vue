@@ -30,7 +30,8 @@ const page = ref<'capture' | 'splitter' | 'settings'>('capture')
 const scopeMode = ref<'overlay' | 'stack' | 'xy' | 'injector'>('overlay')
 const injector = reactive<InjectorConfig>({ ...injectorDefaults })
 const crt = new InjectorCRT()
-const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0, dropped: 0 })
+const crtCounts = reactive({ visible: 0, hidden: 0, unknown: 0, outOfRange: 0, dropped: 0, saturated: 0 })
+let lastDisplayLossLog = 0
 const crtFullFrame = ref(false)
 const crtGeneration = ref(0)
 const crtGeometryKey = computed(() => JSON.stringify([
@@ -70,7 +71,7 @@ const ttlStatusText = computed(() => {
 })
 function resetInjectorView() {
   crt.reset()
-  crtCounts.visible = crtCounts.hidden = crtCounts.unknown = crtCounts.outOfRange = crtCounts.dropped = 0
+  crtCounts.visible = crtCounts.hidden = crtCounts.unknown = crtCounts.outOfRange = crtCounts.dropped = crtCounts.saturated = 0
   scheduleDraw()
 }
 function syncInjectorStats() {
@@ -79,6 +80,7 @@ function syncInjectorStats() {
   crtCounts.unknown = crt.stats.unknownPreview
   crtCounts.outOfRange = crt.stats.outOfRange
   crtCounts.dropped = crt.stats.clippedSamples
+  crtCounts.saturated = crt.stats.saturatedHits
 }
 const xyX = ref(0)
 const xyY = ref(1)
@@ -340,6 +342,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       replaying.value = true
       crtFullFrame.value = Boolean(event.crt_density_active)
       crtGeneration.value = 0
+      lastDisplayLossLog = 0
       crtReconfiguring.value = false
       previewSourceMask.value = event.channel_mask ?? null
       previewChannels = channels.filter(ch => (previewSourceMask.value ?? 0) & (1 << ch.id)).map(ch => ch.id)
@@ -359,6 +362,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       live.value = true; stopping.value = false; errorText.value = ''
       crtFullFrame.value = Boolean(event.crt_density_active)
       crtGeneration.value = 0
+      lastDisplayLossLog = 0
       crtReconfiguring.value = false
       sessionPath.value = event.folder || ''
       actualRate.value = event.rate || 0
@@ -389,8 +393,10 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       }, injector)) {
         syncInjectorStats()
         scheduleDraw()
-        if (crtCounts.dropped && crtCounts.dropped % 100000 < 8192)
-          log(`显示侧已跳过 ${formatCount(crtCounts.dropped)} 帧，原始录制不受影响`, 'warn')
+        if (crtCounts.dropped - lastDisplayLossLog >= 8192) {
+          lastDisplayLossLog = crtCounts.dropped
+          log(`显示侧遗漏 ${formatCount(crtCounts.dropped)} 帧，原始录制不受影响`, 'warn')
+        }
       }
       break
     case 'preview':
@@ -678,7 +684,7 @@ async function changeSource() {
             </div>
             <div class="scope-foot">
               <span>{{ scopeMode === 'injector' ? `有效预览 ${formatCount(crtCounts.visible)} · 消隐 ${formatCount(crtCounts.hidden)}` : scopeMode === 'xy' ? `${formatCount(xyDisplayCount)} / ${XY_MAX_POINTS} 点（显示上限）` : previewFrameCount ? `${formatCount(previewFrameCount)} 点 / 窗口` : '未开始采集' }}</span>
-              <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)} · 显示遗漏 ${formatCount(crtCounts.dropped)}` : scopeMode === 'xy' ? '同步点绘 · 完整数据正常写盘' : `${form.unit} · ${selected.length} CH` }}</span>
+              <span>{{ scopeMode === 'injector' ? `未判定 ${formatCount(crtCounts.unknown)} · 超范围 ${formatCount(crtCounts.outOfRange)} · 显示遗漏 ${formatCount(crtCounts.dropped)}${crtCounts.saturated ? ' · 密度饱和 ' + formatCount(crtCounts.saturated) : ''}` : scopeMode === 'xy' ? '同步点绘 · 完整数据正常写盘' : `${form.unit} · ${selected.length} CH` }}</span>
             </div>
           </section>
 
