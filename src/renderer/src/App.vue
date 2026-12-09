@@ -413,6 +413,8 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       captured.value = event.total_frames || 0
       preview.value = []
       previewFrameCount.value = 0
+      clearScope()
+      clearXY()
       resetInjectorView()
       if (!event.ttl_present) log('回放文件缺少所选 TTL 通道：不绘制可信轨迹', 'warn')
       log('正在回放已保存的 ' + (event.source || '') + ' 波形')
@@ -429,6 +431,8 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       lastDisplayLossLog = 0
       crtReconfiguring.value = false
       sessionPath.value = event.folder || ''
+      clearScope()
+      clearXY()
       actualRate.value = event.rate || 0
       continuity.value = event.continuity || ''
       log(displayOnly.value ? '仅显示已启动 · 不保存文件' : `采集开始 · ${sessionPath.value}`)
@@ -464,10 +468,19 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       }
       break
     case 'preview':
-      preview.value = event.data || []
-      previewStart.value = event.start_index || 0
-      previewFrameCount.value = event.frames || 0
-      acceptAlignedSamples(event.aligned_samples)
+      if (!scopeDisplay.held) {
+        preview.value = event.data || []
+        previewStart.value = event.start_index || 0
+        previewFrameCount.value = event.frames || 0
+        if (scopeHistory.ingest({
+          start_index: event.start_index, frames: event.frames,
+          rate: event.rate, data: event.data
+        }, previewChannels)) {
+          scopePacketCount.value = scopeHistory.slices.length
+          scopeHasGaps.value = scopeHistory.hasGaps
+        }
+        acceptAlignedSamples(event.aligned_samples)
+      }
       if (scopeMode.value === 'injector' && !crtFullFrame.value) {
         crt.ingest(event.aligned_samples, event.ttl_aligned, previewChannels, injector)
         syncInjectorStats()
@@ -496,6 +509,13 @@ watch([rates, selectedMask], () => {
   if (!live.value && rates.value.length && !rates.value.includes(form.rate)) form.rate = preferredSampleRate(rates.value)
 }, { immediate: true })
 watch([scopeMode, () => form.unit, selectedMask], scheduleDraw)
+watch(scopeDisplay, () => {
+  scheduleDraw()
+  try {
+    const persist = { ...scopeDisplay, held: false }
+    localStorage.setItem('wave-collector-scope-settings', JSON.stringify(persist))
+  } catch { /* Ignore unavailable browser storage */ }
+}, { deep: true })
 // Geometry/TTL changes invalidate old pixel locations. Presentation-only
 // brightness, persistence, size and background never clear existing points.
 watch(crtGeometryKey, () => {
@@ -524,6 +544,9 @@ watch(selectedMask, () => {
   if (!ids.includes(xyY.value) || xyY.value === xyX.value)
     xyY.value = ids.find(id => id !== xyX.value) ?? xyX.value
   clearXY()
+  clearScope()
+  if (!ids.includes(scopeDisplay.adjustChannel))
+    scopeDisplay.adjustChannel = ids[0] ?? 0
   scheduleDraw()
 })
 watch(page, async () => {
@@ -535,6 +558,26 @@ watch(page, async () => {
 
 let crtTimer: ReturnType<typeof setInterval> | undefined
 onMounted(async () => {
+  try {
+    const raw = localStorage.getItem('wave-collector-scope-settings')
+    if (raw) {
+      const saved = JSON.parse(raw) as Partial<typeof scopeDisplay>
+      if (TIME_DIV_SECONDS.includes(saved.secondsPerDiv as typeof TIME_DIV_SECONDS[number]))
+        scopeDisplay.secondsPerDiv = saved.secondsPerDiv!
+      if (Number.isInteger(saved.horizontalShiftDiv) && saved.horizontalShiftDiv! >= 0 &&
+          saved.horizontalShiftDiv! <= 50)
+        scopeDisplay.horizontalShiftDiv = saved.horizontalShiftDiv!
+      if (Array.isArray(saved.voltsPerDiv) && saved.voltsPerDiv.length === 4 &&
+          saved.voltsPerDiv.every(x => VOLTS_DIV.includes(x as typeof VOLTS_DIV[number])))
+        scopeDisplay.voltsPerDiv = [...saved.voltsPerDiv]
+      if (Array.isArray(saved.centerVolts) && saved.centerVolts.length === 4 &&
+          saved.centerVolts.every(x => Number.isFinite(x) && Math.abs(x) <= 100))
+        scopeDisplay.centerVolts = [...saved.centerVolts]
+      if (typeof saved.showGrid === 'boolean') scopeDisplay.showGrid = saved.showGrid
+      if (Number.isInteger(saved.adjustChannel) && saved.adjustChannel! >= 0 &&
+          saved.adjustChannel! <= 3) scopeDisplay.adjustChannel = saved.adjustChannel!
+    }
+  } catch { /* Invalid saved scope settings */ }
   try {
     const raw = localStorage.getItem('wave-collector-injector-settings')
     if (raw) {
@@ -616,6 +659,8 @@ async function beginRecord(save = true) {
   previewChannels = selected.value.map(c => c.id)
   preview.value = []; previewFrameCount.value = 0
   clearXY()
+  clearScope()
+  scopeDisplay.held = false
   resetInjectorView()
   captured.value = 0; written.value = 0; pending.value = 0; elapsed.value = 0
   actualRate.value = 0; errorText.value = ''
