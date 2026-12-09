@@ -1,7 +1,7 @@
 import { mkdtempSync, writeFileSync, readdirSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { spawnSync } from 'node:child_process'
+import { spawnSync, spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
 
 const root = resolve(import.meta.dirname, '..')
@@ -122,6 +122,52 @@ try {
   assert.equal(final.processed + final.display_dropped_frames, stopped.captured,
     'Recording must account for every acquired frame on the display side')
   assert.ok(recorder.some(x => x.type === 'stats' && x.disk_free_bytes > 0))
+
+
+  // Reconfigure display while the C++ recorder runs. No hardware connection,
+  // no stopped recording, and no mixing different pixel-map generations.
+  const dynamic = await new Promise((resolve, reject) => {
+    const child = spawn(bin, ['--mode','record','--source','mock','--rate','20000',
+      '--mask','7','--max-seconds','3','--segment-seconds','5','--segment-mb','2',
+      '--output',tmp,'--names','X|Y|TTLB|CH4',
+      '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-ttl','2',
+      '--crt-gate','high','--crt-width','800','--crt-height','500'],
+      { cwd: root, windowsHide: true, stdio: ['pipe','pipe','pipe'] })
+    const events = []
+    let buffer = '', stderr = '', requested = false
+    const timer = setTimeout(() => { child.kill(); reject(new Error('CRT live update timeout')) }, 10000)
+    child.stderr.on('data', chunk => { stderr += String(chunk) })
+    child.stdout.on('data', chunk => {
+      buffer += String(chunk)
+      let at
+      while ((at = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, at).trim()
+        buffer = buffer.slice(at + 1)
+        if (!line) continue
+        let message
+        try { message = JSON.parse(line) } catch { continue }
+        events.push(message)
+        if (message.type === 'started' && !requested) {
+          requested = true
+          child.stdin.write(
+            'crt --crt-enabled 1 --crt-x 0 --crt-y 1 --crt-ttl 2 --crt-delay 0' +
+            ' --crt-width 800 --crt-height 500 --crt-center-x 0.5 --crt-center-y -0.25' +
+            ' --crt-px-x 240 --crt-px-y 240 --crt-gate low --crt-threshold 0.2' +
+            ' --crt-invert-x 0 --crt-invert-y 0\n')
+        }
+      }
+    })
+    child.on('error', error => { clearTimeout(timer); reject(error) })
+    child.on('close', code => {
+      clearTimeout(timer)
+      if (code !== 0) reject(new Error('Live CRT test exited ' + code + ': ' + stderr))
+      else resolve(events)
+    })
+  })
+  assert.ok(dynamic.some(e => e.type === 'crt_reconfigured' && e.generation === 1))
+  assert.ok(dynamic.some(e => e.type === 'crt_density' && e.generation === 1))
+  const dynamicStop = dynamic.find(e => e.type === 'stopped')
+  assert.ok(dynamicStop && dynamicStop.written === dynamicStop.captured)
 
   console.log('PASS: CRT all-sample histogram, exact TTL gating, native recording, CSV/zwraw replay')
 } finally {
