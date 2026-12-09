@@ -15,9 +15,14 @@ inline double scanNominalHz(int timebase) {
     return rates[timebase - 25];
 }
 struct ScanCursor {
-    static constexpr unsigned capacity = 4096;
+    static constexpr unsigned maxCapacity = 65536; // Product manual: memory depth up to 64K/channel.
+    unsigned capacity = 4096;
     unsigned seen = 0;
     unsigned restarts = 0;
+    explicit ScanCursor(unsigned frames = 4096) : capacity(frames) {
+        if (frames < 4096 || frames > maxCapacity || (frames & (frames - 1)) != 0)
+            throw std::runtime_error("SDK stream window must be 4096, 8192, 16384, 32768 or 65536");
+    }
     unsigned advance(unsigned next) {
         if (next > capacity) throw std::runtime_error("SCAN SDK cursor exceeds allocated buffer");
         if (next < seen) throw std::runtime_error("SCAN SDK cursor rolled backward: possible data loss");
@@ -40,7 +45,7 @@ struct StreamDiagnostics {
 class StreamProbe {
 public:
     virtual ~StreamProbe() = default;
-    virtual double open(int mask, int timebase, bool roll) = 0;
+    virtual double open(int mask, int timebase, bool roll, unsigned windowFrames) = 0;
     virtual std::size_t poll(std::vector<float>& samples) = 0;
     virtual StreamDiagnostics diagnostics() const = 0;
 };
@@ -53,10 +58,10 @@ class MockStreamProbe final : public StreamProbe {
     std::uint64_t emitted_ = 0;
     bool restartNext_ = false;
 public:
-    double open(int mask, int timebase, bool roll) override {
+    double open(int mask, int timebase, bool roll, unsigned windowFrames) override {
         if (roll && timebase < 27) throw std::runtime_error("ROLL requires timebase >= 27");
         selected_ = channelsFromMask(mask);
-        cursor_ = {};
+        cursor_ = ScanCursor(windowFrames);
         diagnostics_ = {};
         rate_ = scanNominalHz(timebase);
         start_ = last_ = Clock::now();
@@ -80,7 +85,7 @@ public:
             std::floor(std::chrono::duration<double>(now - start_).count() * rate_));
         if (due <= emitted_) { ++diagnostics_.emptyReads; return 0; }
         auto n = static_cast<unsigned>(std::min<std::uint64_t>(
-            due - emitted_, ScanCursor::capacity - cursor_.seen));
+            due - emitted_, cursor_.capacity - cursor_.seen));
         if (!n) { ++diagnostics_.emptyReads; return 0; }
         n = cursor_.advance(cursor_.seen + n);
         out.resize(static_cast<std::size_t>(n) * selected_.size());
@@ -114,6 +119,12 @@ inline void testScanCursor() {
     if (!caught) throw std::runtime_error("Cursor buffer overflow not detected");
     if (scanNominalHz(25) != 500 || scanNominalHz(27) != 125 ||
         scanNominalHz(35) != 0.25) throw std::runtime_error("SCAN timebase test failed");
+    ScanCursor larger(65536);
+    if (larger.advance(4096) != 4096 || larger.advance(12000) != 7904 || larger.full())
+        throw std::runtime_error("64K SDK window cursor test failed");
+    bool invalidSize = false;
+    try { ScanCursor invalid(10000); } catch (const std::runtime_error&) { invalidSize = true; }
+    if (!invalidSize) throw std::runtime_error("Invalid SDK buffer length was accepted");
 }
 #ifdef _WIN32
 #include "HTHardDll.h"
@@ -145,7 +156,7 @@ public:
         // Vendor start control bit2 stops acquisition.
         if (ready_) (void)dsoHTStartCollectData(device_, 0x04);
     }
-    double open(int mask, int timebase, bool roll) override {
+    double open(int mask, int timebase, bool roll, unsigned windowFrames) override {
         selected_ = channelsFromMask(mask);
         if (roll && timebase < 27) throw std::runtime_error("ROLL requires timebase >= 27");
         auto nominal = scanNominalHz(timebase);
@@ -156,7 +167,7 @@ public:
         mode_ = roll ? YT_ROLL : YT_SCAN;
         control_ = {};
         relay_ = {};
-        cursor_ = {};
+        cursor_ = ScanCursor(windowFrames);
         diagnostics_ = {};
         ready_ = false;
         restartNext_ = false;
@@ -166,15 +177,15 @@ public:
         control_.nHTriggerPos = 0;
         control_.nVTriggerPos = 128;
         control_.nTriggerSlope = RISE;
-        control_.nBufferLen = ScanCursor::capacity;
-        control_.nReadDataLen = ScanCursor::capacity;
+        control_.nBufferLen = cursor_.capacity;
+        control_.nReadDataLen = cursor_.capacity;
         relay_.nTrigSource = control_.nTriggerSource;
         for (int ch = 0; ch < 4; ++ch) {
             relay_.bCHEnable[ch] = static_cast<WORD>((mask >> ch) & 1);
             relay_.nCHVoltDIV[ch] = 7;
             relay_.nCHCoupling[ch] = DC;
             relay_.bCHBWLimit[ch] = 0;
-            raw_[ch].assign(ScanCursor::capacity, 0);
+            raw_[ch].assign(cursor_.capacity, 0);
         }
         ok(dsoInitHard(device_), "dsoInitHard");
         ok(dsoHTADCCHModGain(device_, 4), "dsoHTADCCHModGain");
@@ -201,7 +212,7 @@ public:
         const auto now = Clock::now();
         const auto gapMs = std::chrono::duration<double,std::milli>(now - lastPoll_).count();
         diagnostics_.maxPollGapMs = std::max(diagnostics_.maxPollGapMs, gapMs);
-        if (gapMs > 1000.0 * ScanCursor::capacity / rate_) ++diagnostics_.overrunRisks;
+        if (gapMs > 1000.0 * cursor_.capacity / rate_) ++diagnostics_.overrunRisks;
         lastPoll_ = now;
         if (restartNext_) {
             cursor_.restart();
@@ -229,7 +240,8 @@ public:
         diagnostics_.lastCursor = cursor_.seen;
         if (!n) { ++diagnostics_.emptyReads; return 0; }
         out.resize(static_cast<std::size_t>(n) * selected_.size());
-        constexpr float scale = 8.0f * 0.5f / 255.0f; // nominal; not calibrated
+        // Hantek SDK Chinese manual: (ADC - vertical position) * V/div / 32.
+        constexpr float scale = 0.5f / 32.0f; // nominal; not calibrated
         for (unsigned i = 0; i < n; ++i)
             for (std::size_t j = 0; j < selected_.size(); ++j)
                 out[i * selected_.size() + j] =

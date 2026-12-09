@@ -21,12 +21,17 @@ const events = run(['--mode','stream-probe','--source','mock','--stream-mode','s
 const started = events.find(x => x.type === 'stream_probe_started')
 const done = events.find(x => x.type === 'stream_probe_done')
 assert.equal(started?.rate_hz, 500)
+assert.equal(started?.window_frames, 4096)
 assert.equal(started?.hardware_continuity_verified, false)
 assert.ok(done?.samples > 700 && done?.samples <= 1100, 'Unexpected mock scan samples')
 assert.ok(done.sdk_reads > 50)
 assert.ok(done.max_poll_gap_ms > 0)
 assert.equal(done.hardware_continuity_verified, false)
 assert.ok(events.some(x => x.type === 'stream_probe_stats'))
+const extended = run(['--mode','stream-probe','--source','mock','--stream-mode','roll',
+  '--timebase','27','--mask','3','--seconds','1','--poll-ms','20','--window-frames','65536'])
+assert.equal(extended.find(x => x.type === 'stream_probe_started').window_frames, 65536)
+assert.equal(extended.find(x => x.type === 'stream_probe_done').window_restarts, 0)
 const temp = mkdtempSync(join(tmpdir(), 'zw-stream-probe-'))
 try {
   const outfile = join(temp, 'samples.csv')
@@ -39,4 +44,5 @@ try {
 } finally { rmSync(temp, { recursive: true, force: true }) }
 assert.equal(run(['--mode','stream-probe','--stream-mode','roll','--timebase','25'],1)[0].type,'error')
 assert.equal(run(['--mode','stream-probe','--timebase','15'],1)[0].type,'error')
+assert.equal(run(['--mode','stream-probe','--window-frames','10000'],1)[0].type,'error')
 console.log('PASS: SDK scan cursor unit cases, mock stream diagnostics, safe timebase restrictions')

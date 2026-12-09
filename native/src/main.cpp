@@ -506,6 +506,11 @@ static int streamProbe(const Args& args) {
     const int mask = static_cast<int>(args.integer("--mask", 3, 1, 15));
     const int seconds = static_cast<int>(args.integer("--seconds", 10, 1, 3600));
     const int pollMs = static_cast<int>(args.integer("--poll-ms", 20, 5, 250));
+    // Explicitly selectable SDK test buffer, independent of the NORMAL recorder.
+    const unsigned windowFrames = static_cast<unsigned>(
+        args.integer("--window-frames", 4096, 4096, 65536));
+    if ((windowFrames & (windowFrames - 1)) != 0)
+        throw std::runtime_error("--window-frames must be power of 2 from 4096 to 65536");
     const auto channels = channelsFromMask(mask);
     // Host timestamps belong to USB read batches, not individual hardware samples.
     std::ofstream samplesCsv;
@@ -526,10 +531,11 @@ static int streamProbe(const Args& args) {
     else if (source == "hantek") probe = std::make_unique<HantekScanProbe>();
 #endif
     else throw std::runtime_error("Stream probe source unsupported; use mock or Windows hantek");
-    const double rate = probe->open(mask, timebase, roll);
+    const double rate = probe->open(mask, timebase, roll, windowFrames);
     send("{\"type\":\"stream_probe_started\",\"source\":" + quoted(source) +
          ",\"stream_mode\":" + quoted(format) + ",\"timebase\":" + std::to_string(timebase) +
-         ",\"channel_mask\":" + std::to_string(mask) + ",\"rate_hz\":" +
+         ",\"channel_mask\":" + std::to_string(mask) +
+         ",\"window_frames\":" + std::to_string(windowFrames) + ",\"rate_hz\":" +
          std::to_string(rate) + ",\"hardware_continuity_verified\":false}");
     const auto started = Clock::now();
     auto lastStats = started;
