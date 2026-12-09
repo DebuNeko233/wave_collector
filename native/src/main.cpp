@@ -218,7 +218,7 @@ public:
 static void preview(const Block& b, int mask, double rate, int ttlChannel, int ttlDelaySamples) {
     if (b.frames == 0) return;
     auto channels = channelsFromMask(mask);
-    const size_t buckets = std::min<size_t>(180, b.frames);
+    const size_t buckets = std::min<size_t>(360, b.frames);
     std::ostringstream o; o << "{\"type\":\"preview\",\"start_index\":" << b.start << ",\"frames\":" << b.frames << ",\"rate\":" << rate << ",\"data\":[";
     for (size_t j = 0; j < channels.size(); ++j) {
         if (j) o << ',';

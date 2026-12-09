@@ -26,7 +26,7 @@ try {
     assert.ok(packet.aligned_samples.length > 0 && packet.aligned_samples.length <= 512)
     assert.ok(packet.aligned_samples.every(sample => sample.length === 2 && sample.every(Number.isFinite)))
     assert.equal(packet.data.length, 2)
-    assert.ok(packet.data.every(channel => channel.length === 180))
+    assert.ok(packet.data.every(channel => channel.length === 360))
   }
   const start = messages.find(x => x.type === 'started')
   const stop = logs.split('\n').map(s => { try { return JSON.parse(s) } catch { return null } }).find(x => x?.type === 'stopped')
