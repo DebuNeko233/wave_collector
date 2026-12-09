@@ -436,6 +436,7 @@ static int record(const Args& args, bool displayOnly = false) {
         crtWorker = std::thread([&]() {
             try {
                 std::uint64_t generation = 0;
+                bool active = crtConfig.active;
                 auto density = std::make_unique<CrtDensity>(crtConfig, mask, rate);
                 auto lastEmission = Clock::now();
                 auto lastScopePreview = lastEmission;
@@ -451,8 +452,9 @@ static int record(const Args& args, bool displayOnly = false) {
                     }
                     if (latest != generation) {
                         generation = latest;
-                        if (!density->reconfigure(newer))
+                        if (active != newer.active || !density->reconfigure(newer))
                             density = std::make_unique<CrtDensity>(newer, mask, rate);
+                        active = newer.active;
                         // Never combine bins from different X/Y calibration or TTL gate.
                         send("{\"type\":\"crt_reconfigured\",\"generation\":" +
                              std::to_string(generation) + ",\"request_id\":" + std::to_string(newer.requestId) + "}");
@@ -463,11 +465,11 @@ static int record(const Args& args, bool displayOnly = false) {
                         crtResetDiscarded.fetch_add(next.frames);
                         continue;
                     }
-                    density->add(next);
+                    if (active) density->add(next);
                     const auto now = Clock::now();
                     // Scope preview also runs in the CRT worker; acquisition
                     // must never block serializing JSON or Electron output.
-                    if (now - lastScopePreview >= std::chrono::milliseconds(250)) {
+                    if (now - lastScopePreview >= std::chrono::milliseconds(active ? 250 : 100)) {
                         preview(next, mask, rate, displayTTLChannel, displayTTLDelay);
                         lastScopePreview = now;
                     }
@@ -485,14 +487,16 @@ static int record(const Args& args, bool displayOnly = false) {
                         send(o.str());
                         lastMetrics = now;
                     }
-                    if (now - lastEmission >= std::chrono::milliseconds(125)) {
+                    if (active && now - lastEmission >= std::chrono::milliseconds(125)) {
                         density->dropped(crtDropped.load());
                         send(density->packet(false, generation));
                         lastEmission = now;
                     }
                 }
-                density->dropped(crtDropped.load());
-                send(density->packet(true, generation));
+                if (active) {
+                    density->dropped(crtDropped.load());
+                    send(density->packet(true, generation));
+                }
             } catch (const std::exception& ex) {
                 send(err(std::string("CRT display worker stopped: ") + ex.what()));
             }
