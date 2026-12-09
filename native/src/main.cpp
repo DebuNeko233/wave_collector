@@ -205,7 +205,7 @@ public:
     }
     size_t size() { std::lock_guard lk(mu_); return used_; }
 };
-static void preview(const Block& b, int mask, double rate) {
+static void preview(const Block& b, int mask, double rate, int ttlChannel, int ttlDelaySamples) {
     auto channels = channelsFromMask(mask); constexpr size_t buckets = 180;
     std::ostringstream o; o << "{\"type\":\"preview\",\"start_index\":" << b.start << ",\"frames\":" << b.frames << ",\"rate\":" << rate << ",\"data\":[";
     for (size_t j = 0; j < channels.size(); ++j) {
@@ -235,6 +235,26 @@ static void preview(const Block& b, int mask, double rate) {
             o << std::setprecision(7) << b.data[i * channels.size() + j];
         }
         o << ']';
+    }
+    // TTL is an ADC channel in this application, NOT a verified digital input.
+    // Read TTL at the exact original integer sample offset BEFORE decimation.
+    // Null denotes samples outside the block or a missing TTL channel; never fake
+    // unknown TTL as zero, and never interpolate the digital gate.
+    o << "],\"ttl_aligned\":[";
+    const auto ttl = std::find(channels.begin(), channels.end(), ttlChannel);
+    const bool ttlEnabled = ttl != channels.end();
+    const std::size_t ttlPosition = ttlEnabled ? static_cast<std::size_t>(ttl - channels.begin()) : 0;
+    for (size_t i = 0; i < b.frames; i += stride) {
+        if (i) o << ',';
+        const std::int64_t offsetIndex = static_cast<std::int64_t>(i) +
+                                         static_cast<std::int64_t>(ttlDelaySamples);
+        if (!ttlEnabled || offsetIndex < 0 ||
+            offsetIndex >= static_cast<std::int64_t>(b.frames)) {
+            o << "null";
+        } else {
+            o << std::setprecision(7)
+              << b.data[static_cast<size_t>(offsetIndex) * channels.size() + ttlPosition];
+        }
     }
     send(o.str() + "]}");
 }
@@ -270,6 +290,8 @@ static int record(const Args& args) {
     const int segMb = (int)args.integer("--segment-mb", 128, 1, 4096);
     const std::string unit = args.get("--unit", "mV");
     if (unit != "V" && unit != "mV") throw std::runtime_error("Unit must be V or mV");
+    const int displayTTLChannel = static_cast<int>(args.integer("--display-ttl-channel", 2, 0, 3));
+    const int displayTTLDelay = static_cast<int>(args.integer("--display-ttl-delay", 0, -2048, 2048));
     auto names = split(args.get("--names", "CH1|CH2|CH3|CH4"), '|');
     if (names.size() != 4) throw std::runtime_error("--names expects exactly four pipe-separated values");
     std::unique_ptr<Device> device;
@@ -352,7 +374,10 @@ static int record(const Args& args) {
             if (b.data.size() != b.frames * ch.size()) throw std::runtime_error("Device buffer length mismatch");
             frames += b.frames;
             auto now = Clock::now();
-            if (now - lastPreview >= std::chrono::milliseconds(100)) { preview(b, mask, rate); lastPreview = now; }
+            if (now - lastPreview >= std::chrono::milliseconds(100)) {
+                preview(b, mask, rate, displayTTLChannel, displayTTLDelay);
+                lastPreview = now;
+            }
             if (!queue.push(std::move(b))) throw std::runtime_error("Recorder buffer overflow: disk too slow, recording stopped");
             if (now - lastProgress >= std::chrono::seconds(1)) {
                 std::ostringstream o;
