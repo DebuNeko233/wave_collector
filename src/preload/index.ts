@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { CrtRunConfig, PointWindowMode } from '../shared/injectorConfig'
+import type { PlaybackInfo, PlaybackRequest, PlaybackFrame } from '../shared/playback'
 
 export type Source = 'mock' | 'hantek'
 export type Unit = 'V' | 'mV'
@@ -101,6 +102,9 @@ const api = {
   replay: (cfg: { input: string, ttlChannel: number, ttlDelaySamples: number,
     injector?: CrtRunConfig }): Promise<{ complete: boolean }> =>
     ipcRenderer.invoke('acq:replay', cfg),
+  openPlayback: (input: string): Promise<PlaybackInfo> => ipcRenderer.invoke('playback:open', input),
+  playbackFrame: (cfg: PlaybackRequest): Promise<PlaybackFrame> => ipcRenderer.invoke('playback:frame', cfg),
+  closePlayback: (): Promise<boolean> => ipcRenderer.invoke('playback:close'),
   onEvent: (callback: (event: AcqEvent) => void): (() => void) => {
     const listener = (_: Electron.IpcRendererEvent, event: AcqEvent) => {
       try { callback(event) }

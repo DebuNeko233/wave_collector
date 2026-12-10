@@ -211,3 +211,14 @@ button{cursor:pointer}
 .xy-swap{flex:0 0 28px;width:28px;height:28px;border:1px solid #344c60;border-radius:6px;background:#203143;color:#b9d4e5;padding:0;font-size:18px}
 .xy-swap:hover:not(:disabled){background:#29495f}
 .xy-swap:disabled{opacity:.45;cursor:default}
+
+/* Independent replay view uses the existing instrument chrome. */
+.playback-transport{padding:12px 16px;background:#152033;border:1px solid #2b3b50;border-radius:10px;flex-shrink:0}
+.playback-clock{display:flex;justify-content:space-between;align-items:center;gap:12px;font-family:Consolas,monospace}
+.playback-clock strong{font-size:18px;color:#cde5f6}.playback-clock span{font-size:11px;color:#90a8bf}
+.playback-controls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px}
+.playback-controls .el-button{margin-left:0}
+.playback-path{color:#91a9bf;font-size:11px;overflow-wrap:anywhere;line-height:1.5}
+.playback-info{display:grid;grid-template-columns:auto 1fr;gap:7px 8px;font-size:12px;margin:12px 0}
+.playback-info dt{color:#8fa5bd}.playback-info dd{margin:0;text-align:right;color:#d7e8fa;overflow-wrap:anywhere}
+.playback-layout .settings-group small{color:#e5bc86;line-height:1.5}

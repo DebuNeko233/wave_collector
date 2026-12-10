@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import ReplayView from './views/ReplayView.vue'
 import {
   Monitor, Scissor, DataLine, FolderOpened, VideoPlay, VideoPause,
   Download, ArrowDown, ArrowUp, Setting, Aim, Delete
@@ -34,7 +35,7 @@ const splitter = reactive<ExportConfig>({
   input: '', output: '', mask: 3, start: 0, count: 0, pointsPerFile: 100000, unit: 'mV'
 })
 
-const page = ref<'capture' | 'splitter' | 'settings'>('capture')
+const page = ref<'capture' | 'replay' | 'splitter' | 'settings'>('capture')
 const scopeMode = ref<'overlay' | 'stack' | 'xy' | 'injector'>('overlay')
 const injector = reactive<InjectorConfig>({ ...injectorDefaults })
 const xyAppearance = reactive<InjectorConfig>({
@@ -936,6 +937,9 @@ async function exportCsv() {
         <button class="rail-link" :class="{ selected: page === 'capture' }" title="采集" aria-label="采集" @click="page = 'capture'">
           <el-icon :size="20" class="rail-icon"><Monitor /></el-icon>
         </button>
+        <button class="rail-link" :class="{ selected: page === 'replay' }" title="波形回放" aria-label="波形回放" @click="page = 'replay'">
+          <el-icon :size="20" class="rail-icon"><VideoPlay /></el-icon>
+        </button>
         <button class="rail-link" :class="{ selected: page === 'splitter' }" title="分割器" aria-label="分割器" @click="page = 'splitter'">
           <el-icon :size="20" class="rail-icon"><Scissor /></el-icon>
         </button>
@@ -949,7 +953,7 @@ async function exportCsv() {
     <div class="app-content">
       <header class="app-topbar">
         <div class="app-heading">
-          <h1>{{ page === 'capture' ? '波形采集' : page === 'splitter' ? '记录分割' : '注入机显示设置' }}</h1>
+          <h1>{{ page === 'capture' ? '波形采集' : page === 'replay' ? '波形回放' : page === 'splitter' ? '记录分割' : '注入机显示设置' }}</h1>
           <span class="header-divider"></span>
           <span class="hardware-name">{{ form.source === 'hantek' ? 'HT6004BX' : '模拟设备' }}</span>
         </div>
@@ -1232,6 +1236,7 @@ async function exportCsv() {
         </aside>
       </div>
 
+      <ReplayView v-else-if="page === 'replay'" :disabled="live || replaying" @export-range="({input, start, count, mask}) => { splitter.input = input; splitter.start = start; splitter.count = count; exportSelections = [0,1,2,3].filter(ch => mask & (1 << ch)); page = 'splitter' }" />
       <main v-else-if="page === 'settings'" class="splitter-page injector-settings-page">
         <div class="injector-settings-heading">
           <h2>原厂 CRT 显示重建</h2>

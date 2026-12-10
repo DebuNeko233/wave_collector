@@ -227,6 +227,17 @@ public:
         haveBounds_ = false;
         return true;
     }
+    // Replay reconstructs a bounded window on each seek. Reuse the allocated ring.
+    void resetReplayWindow() {
+        head_ = size_ = 0;
+        latestSample_ = 0;
+        lastCountEviction_.reset();
+        haveBounds_ = false;
+        lastBounds_ = {};
+        std::fill(counts_.begin(), counts_.end(), 0);
+        std::fill(lastHit_.begin(), lastHit_.end(), 0);
+        input_ = visible_ = hidden_ = unknown_ = invalid_ = outside_ = saturated_ = dropped_ = 0;
+    }
     void dropped(std::uint64_t frames) { dropped_ = frames; }
     std::uint64_t processed() const { return input_; }
     std::uint64_t visible() const { return visible_; }

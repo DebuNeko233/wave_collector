@@ -1,9 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { CrtRunConfig } from '../shared/injectorConfig'
+import type { PlaybackInfo, PlaybackRequest, PlaybackFrame } from '../shared/playback'
 import { defaultHardwareRanges, validHardwareRanges } from '../shared/hardwareRanges'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -158,6 +159,91 @@ function runNative(args: string[], listener: (x: any) => void): Promise<number> 
     })
   })
 }
+// Separate pull-driven process: at most one frame response in flight.
+type PlaybackSession = {
+  child: ChildProcessWithoutNullStreams
+  info?: PlaybackInfo
+  rejectOpen?: (e: Error) => void
+  pending?: { resolve: (v: PlaybackFrame) => void, reject: (e: Error) => void,
+    envelope?: PlaybackFrame['envelope'], density?: PlaybackFrame['density'] }
+}
+let playback: PlaybackSession | null = null
+function closePlayback(reason = '回放已关闭') {
+  const s = playback
+  playback = null
+  if (!s) return
+  const error = new Error(reason)
+  s.rejectOpen?.(error)
+  s.pending?.reject(error)
+  s.child.kill()
+}
+function playbackNames(input: string): string[] {
+  const fallback = ['CH1','CH2','CH3','CH4']
+  try {
+    const dir = statSync(input).isDirectory() ? input : path.dirname(input)
+    const file = path.join(dir, 'metadata.json')
+    if (statSync(file).size > 1024 * 1024) return fallback
+    const names: unknown = JSON.parse(readFileSync(file, 'utf8')).channel_names
+    if (Array.isArray(names) && names.length === 4 &&
+        names.every(n => typeof n === 'string' && n.length > 0 && n.length <= 60)) return names
+  } catch { /* Older sessions may not have metadata. */ }
+  return fallback
+}
+function openPlayback(input: string): Promise<PlaybackInfo> {
+  if (recording || recorder) return Promise.reject(new Error('请先停止采集'))
+  const exe = nativePath()
+  if (!existsSync(exe)) return Promise.reject(new Error('原生程序未编译'))
+  closePlayback()
+  return new Promise((resolve, reject) => {
+    const child = spawn(exe, ['--mode','playback','--input',input], {
+      cwd: path.dirname(exe), windowsHide: true, stdio: ['pipe','pipe','pipe'] })
+    const session: PlaybackSession = { child, rejectOpen: reject }
+    playback = session
+    const fail = (message: string) => {
+      if (playback !== session) return
+      closePlayback(message)
+    }
+    child.on('error', e => fail(e.message))
+    child.stdin.on('error', e => fail(e.message))
+    child.on('close', code => fail('回放进程已退出 (' + code + ')'))
+    parseLines(child, payload => {
+      if (playback !== session) return
+      if (payload.type === 'play_open') {
+        session.info = { ...payload, path: input, names: playbackNames(input) } as PlaybackInfo
+        session.rejectOpen = undefined
+        resolve(session.info)
+      } else if (payload.type === 'error') fail(String(payload.message || '回放错误'))
+      else if (payload.type === 'play_error') {
+        const pending = session.pending
+        session.pending = undefined
+        pending?.reject(new Error(String(payload.message || '读取失败')))
+      } else if (session.pending) {
+        if (payload.type === 'play_envelope') session.pending.envelope = payload.data
+        else if (payload.type === 'crt_density') session.pending.density = payload
+        else if (payload.type === 'play_frame') {
+          const p = session.pending
+          session.pending = undefined
+          p.resolve({ position: payload.position, start_index: payload.start_index, frames: payload.frames,
+            envelope: p.envelope, density: p.density })
+        }
+      }
+    })
+  })
+}
+function requestPlayback(cfg: PlaybackRequest): Promise<PlaybackFrame> {
+  const s = playback
+  if (!s?.info) throw new Error('未打开录制文件')
+  if (s.pending) throw new Error('已有回放帧正在读取')
+  const args = ['--play-position', String(numeric(cfg.position, 0, s.info.total_frames - 1, '播放位置')),
+    '--play-count', String(numeric(cfg.count, 1, 1000000, '窗口点数'))]
+  if (cfg.crt) args.push(...crtFlags(cfg.crt))
+  return new Promise((resolve, reject) => {
+    s.pending = { resolve, reject }
+    s.child.stdin.write('frame ' + args.join(' ') + '\n', error => {
+      if (error && playback === s) closePlayback(error.message)
+    })
+  })
+}
 const createWindow = (): void => {
   window = new BrowserWindow({
     width: 1450,
@@ -219,6 +305,7 @@ app.whenReady().then(() => {
   })
   const beginAcquisition = async (cfg: RecordingConfig, displayOnly: boolean) => {
     if (recorder || recording) throw new Error('已有采集进程运行中')
+    if (playback) throw new Error('请先关闭波形回放文件')
     const exe = nativePath()
     if (!existsSync(exe)) throw new Error('原生程序未编译，请运行 pnpm build:native')
     if (!['mock', 'hantek'].includes(cfg.source)) throw new Error('无效的数据源')
@@ -298,6 +385,9 @@ app.whenReady().then(() => {
     recorder.stdin.write('stop\n')
     return { stopped: false, message: monitorOnly ? '已请求停止实时显示' : '已请求停止，等待数据写盘完成' }
   })
+  ipcMain.handle('playback:open', (_, input: string) => openPlayback(requirePath(input, '回放路径')))
+  ipcMain.handle('playback:frame', (_, cfg: PlaybackRequest) => requestPlayback(cfg))
+  ipcMain.handle('playback:close', () => { closePlayback(); return true })
   ipcMain.handle('acq:replay', async (_, cfg: {
     input: string, ttlChannel: number, ttlDelaySamples: number, injector?: CrtRunConfig
   }) => {
@@ -332,6 +422,7 @@ app.whenReady().then(() => {
 })
 app.on('window-all-closed', () => app.quit())
 app.on('before-quit', evt => {
+  closePlayback()
   if (recorder && !quitting) {
     evt.preventDefault()
     quitting = true

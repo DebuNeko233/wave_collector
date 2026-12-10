@@ -202,7 +202,10 @@ struct Segment {
     uint64_t startIndex = 0;
     uint64_t count = 0;
 };
-struct Block { uint64_t start = 0; size_t frames = 0; std::uint64_t crtGeneration = 0; std::vector<float> data; bool trajectoryLinks = true; };
+struct Block { uint64_t start = 0; size_t frames = 0; std::uint64_t crtGeneration = 0; std::vector<float> data; bool trajectoryLinks = true; uint64_t captureEndMs = 0; };
+struct CaptureIndexEntry { uint64_t start, frames, hostEndUnixMs; };
+static_assert(sizeof(CaptureIndexEntry) == 24);
+static constexpr char kCaptureIndexMagic[8] = {'Z','W','I','D','X','0','1','\0'};
 class BlockQueue {
     std::mutex mu_; std::condition_variable hasItems_, hasRoom_;
     std::vector<Block> queue_;
@@ -406,6 +409,9 @@ static int record(const Args& args, bool displayOnly = false) {
     if (!displayOnly) writer = std::thread([&]() {
         try {
             std::ofstream file;
+            std::ofstream captureIndex(folder / "capture_index.bin", std::ios::binary | std::ios::trunc);
+            captureIndex.write(kCaptureIndexMagic, sizeof(kCaptureIndexMagic));
+            if (!captureIndex) throw std::runtime_error("Cannot write capture window index");
             Header h;
             uint64_t inFile = 0; int serial = 0;
             auto close = [&]() {
@@ -442,6 +448,9 @@ static int record(const Args& args, bool displayOnly = false) {
                         }
                     }
                 }
+                const CaptureIndexEntry entry{b.start, static_cast<uint64_t>(b.frames), b.captureEndMs};
+                captureIndex.write(reinterpret_cast<const char*>(&entry), sizeof(entry));
+                if (!captureIndex) throw std::runtime_error("Capture window index write failed");
                 size_t offset = 0;
                 while (offset < b.frames) {
                     if (!file.is_open()) open(b.start + offset);
@@ -454,6 +463,9 @@ static int record(const Args& args, bool displayOnly = false) {
                 }
             }
             close();
+            captureIndex.flush();
+            if (!captureIndex) throw std::runtime_error("Capture window index flush failed");
+            captureIndex.close();
             writeMetadata(folder, device->source(), device->continuity(), names, mask, requested, rate, unit, written, segments, ranges);
         } catch (...) { writerError = std::current_exception(); shouldStop = true; }
     });
@@ -572,6 +584,7 @@ static int record(const Args& args, bool displayOnly = false) {
         while (!shouldStop) {
             Block b; b.start = frames;
             b.frames = device->acquire(blockFrames, b.data);
+            b.captureEndMs = nowMillis();
             if (b.frames == 0) { if (shouldStop.load()) break; throw std::runtime_error("Device returned no samples"); }
             // Validate data before queue; a broken buffer must not be recorded as valid.
             if (b.data.size() != b.frames * ch.size()) throw std::runtime_error("Device buffer length mismatch");
@@ -723,6 +736,7 @@ static int exportCsv(const Args& args) {
     return 0;
 }
 #include "replay_injector.h"
+#include "playback_engine.h"
 
 static int programMain(int argc, char** argv) {
     try {
@@ -732,6 +746,7 @@ static int programMain(int argc, char** argv) {
         if (mode == "view") return record(args, true);
         if (mode == "export") return exportCsv(args);
         if (mode == "replay-injector") return replayInjector(args);
+        if (mode == "playback") return playbackEngine(args);
         if (mode == "capabilities") {
             const std::string source = args.get("--source", "mock");
             const int mask = (int)args.integer("--mask", 3, 1, 15);

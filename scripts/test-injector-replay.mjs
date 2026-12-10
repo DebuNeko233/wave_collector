@@ -181,6 +181,20 @@ try {
   assert.ok(lit.has(at(425)), 'next visible run is rendered')
   assert.ok(!lit.has(at(460)), 'long jump must not invent a line')
   console.log('PASS: CRT trajectory energy, TTL breaks, bounded interpolation')
+  // Persistent playback protocol: two seeks in one native process.
+  const playback = spawnSync(bin,['--mode','playback','--input',csvPath],{
+    encoding:'utf8',input:'frame --play-position 100 --play-count 25\nframe --play-position 10 --play-count 3\nclose\n',
+    timeout:15000,maxBuffer:8*1024*1024
+  })
+  assert.equal(playback.status,0,playback.stdout+playback.stderr)
+  const playbackEvents=playback.stdout.trim().split('\n').map(JSON.parse)
+  assert.equal(playbackEvents[0].type,'play_open')
+  assert.equal(playbackEvents[0].total_frames,16384)
+  const sought=playbackEvents.filter(e=>e.type==='play_frame')
+  assert.deepEqual(sought.map(e=>[e.position,e.start_index,e.frames]),[[100,76,25],[10,8,3]])
+  const played=playbackEvents.filter(e=>e.type==='play_envelope')
+  assert.equal(played[1].data[0].length,3)
+  assert.ok(Math.abs(played[1].data[0][0][0]-.08)<1e-6)
   const missingFile = join(tmp, 'no_ttl.csv')
   writeFileSync(missingFile, 'timestamp_s,X_V,Y_V\n0.000,1,1\n0.001,2,2\n')
   const missing = run(['--mode','replay-injector','--input',missingFile])
@@ -196,6 +210,15 @@ try {
     '--max-seconds','1','--segment-seconds','2','--segment-mb','2',
     '--output',tmp,'--names','X|Y|TTLB|CH4','--display-ttl-channel','2'])
   const record = records.find(x => x.type === 'started')
+  const rawPlayback=spawnSync(bin,['--mode','playback','--input',record.folder],{
+    encoding:'utf8',input:'frame --play-position 100 --play-count 50 --crt-enabled 1 --crt-x 0 --crt-y 1 --crt-gate raw --crt-window count --crt-render trajectory\nclose\n',
+    timeout:15000,maxBuffer:8*1024*1024
+  })
+  assert.equal(rawPlayback.status,0,rawPlayback.stdout+rawPlayback.stderr)
+  const rawEvents=rawPlayback.stdout.trim().split('\n').map(JSON.parse)
+  assert.equal(rawEvents[0].capture_index,true)
+  assert.equal(rawEvents.find(e=>e.type==='crt_density').retained_points,50)
+  assert.equal(rawEvents.find(e=>e.type==='play_frame').start_index,51)
   const replay = run(['--mode','replay-injector','--input',record.folder,
     '--display-ttl-channel','2','--display-ttl-delay','3','--max-packets','2'])
   const fromRaw = replay.find(x => x.type === 'replay_started')
