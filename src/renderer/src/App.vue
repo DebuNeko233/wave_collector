@@ -7,6 +7,7 @@ import {
 } from '@element-plus/icons-vue'
 import type { AcqEvent, RecordingConfig, ExportConfig } from '../../preload/index'
 import { supportedSampleRates, preferredSampleRate } from './sampleRates'
+import { defaultHardwareRanges, hardwareRangeOptions } from '../../shared/hardwareRanges'
 import { InjectorCRT, injectorDefaults, type InjectorConfig } from './injectorCRT'
 import type { CrtRunConfig, PointWindowConfig } from '../../shared/injectorConfig'
 import {
@@ -26,7 +27,8 @@ const channels = reactive<Channel[]>([
 ])
 const form = reactive<RecordingConfig>({
   source: 'mock', output: '', mask: 3, rate: 1_000_000,
-  segmentSeconds: 60, segmentMb: 128, unit: 'mV', names: channels.map(c => c.name)
+  segmentSeconds: 60, segmentMb: 128, unit: 'mV', names: channels.map(c => c.name),
+  rangeIndices: defaultHardwareRanges()
 })
 const splitter = reactive<ExportConfig>({
   input: '', output: '', mask: 3, start: 0, count: 0, pointsPerFile: 100000, unit: 'mV'
@@ -855,7 +857,7 @@ async function beginRecord(save = true) {
   try {
     localStorage.setItem('wave-collector-ui', JSON.stringify({ names: form.names, output: form.output }))
     const cfg = {
-      ...form, names: [...form.names],
+      ...form, names: [...form.names], rangeIndices: [...form.rangeIndices],
       injector: { ...injector, ...injectorWindow, rasterWidth: 800, rasterHeight: 500 },
       cloud: selected.value.length >= 2 ? cloudConfig() : undefined
     }
@@ -1085,6 +1087,20 @@ async function exportCsv() {
               </div>
             </section>
 
+            <section v-if="form.source === 'hantek'" class="settings-group">
+              <div class="group-heading"><h2>硬件量程</h2><small>采集 V/div</small></div>
+              <div class="numeric-fields">
+                <div v-for="ch in selected" :key="ch.id" class="field">
+                  <label>CH{{ ch.id + 1 }} · {{ ch.name }}</label>
+                  <el-select v-model="form.rangeIndices[ch.id]" :disabled="live || replaying"
+                    :aria-label="`CH${ch.id+1} 硬件采集量程`">
+                    <el-option v-for="entry in hardwareRangeOptions" :key="entry.value"
+                      :value="entry.value" :label="entry.label" />
+                  </el-select>
+                </div>
+              </div>
+            </section>
+
             <section v-if="!isPointMode" class="settings-group scope-display-settings">
               <div class="group-heading"><h2>示波显示</h2>
                 <el-button link size="small" @click="autoScope">自动适配</el-button>
@@ -1105,7 +1121,7 @@ async function exportCsv() {
                     <el-option v-for="ch in selected" :key="ch.id" :value="ch.id" :label="'CH' + (ch.id + 1)" />
                   </el-select>
                 </div>
-                <div class="field"><label>垂直档位</label>
+                <div class="field"><label>显示 V/格</label>
                   <el-select v-model="scopeDisplay.voltsPerDiv[scopeDisplay.adjustChannel]" aria-label="显示电压每格">
                     <el-option v-for="entry in voltageDivOptions" :key="entry.value" :value="entry.value" :label="entry.label" />
                   </el-select>

@@ -127,10 +127,34 @@ struct Header {
 #pragma pack(pop)
 static_assert(sizeof(Header) == 64);
 
+// SDK voltage table; indices match the HT6004BX relay vertical range.
+static constexpr std::array<double, 12> kHardwareVoltsPerDiv{
+    0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0
+};
+static constexpr int kDefaultHardwareRange = 7;
+using HardwareRanges = std::array<int, 4>;
+static HardwareRanges parseHardwareRanges(const Args& args) {
+    const auto raw = args.get("--range-indices", std::to_string(kDefaultHardwareRange) + "," +
+        std::to_string(kDefaultHardwareRange) + "," + std::to_string(kDefaultHardwareRange) + "," +
+        std::to_string(kDefaultHardwareRange));
+    const auto fields = split(raw, ',');
+    if (fields.size() != 4 || raw.empty() || raw.back() == ',')
+        throw std::runtime_error("--range-indices requires four SDK indices in CH1-CH4 order");
+    HardwareRanges ranges{};
+    for (size_t i = 0; i < ranges.size(); ++i) {
+        size_t pos = 0;
+        const int value = std::stoi(fields[i], &pos);
+        if (pos != fields[i].size() || value < 0 || value >= static_cast<int>(kHardwareVoltsPerDiv.size()))
+            throw std::runtime_error("Invalid hardware voltage range index");
+        ranges[i] = value;
+    }
+    return ranges;
+}
+
 class Device {
 public:
     virtual ~Device() = default;
-    virtual double connect(double requestRateHz, int mask) = 0;
+    virtual double connect(double requestRateHz, int mask, const HardwareRanges& ranges) = 0;
     virtual size_t acquire(size_t maxFrames, std::vector<float>& interleaved) = 0;
     virtual std::string source() const = 0;
     virtual std::string continuity() const = 0;
@@ -142,7 +166,7 @@ class MockDevice : public Device {
     uint32_t random_ = 0x12345678;
     Clock::time_point started_;
 public:
-    double connect(double requested, int mask) override {
+    double connect(double requested, int mask, const HardwareRanges&) override {
         if (std::find(kMockRates.begin(), kMockRates.end(), requested) == kMockRates.end())
             throw std::runtime_error("Mock rate is not in the supported rate list");
         rate_ = requested; channels_ = channelsFromMask(mask); started_ = Clock::now(); return rate_;
@@ -296,7 +320,8 @@ static CrtConfig crtFromCommand(const std::string& line) {
 
 static void writeMetadata(const fs::path& folder, const std::string& source, const std::string& continuity,
                           const std::vector<std::string>& names, int mask, double requested, double actual,
-                          const std::string& unit, uint64_t total, const std::vector<Segment>& seg) {
+                          const std::string& unit, uint64_t total, const std::vector<Segment>& seg,
+                          const HardwareRanges& ranges) {
     std::ofstream f(folder / "metadata.json", std::ios::binary | std::ios::trunc);
     if (!f) throw std::runtime_error("Cannot write metadata.json");
     f << "{\n  \"format\": \"zwraw-v1\",\n  \"source\": " << quoted(source)
@@ -307,7 +332,18 @@ static void writeMetadata(const fs::path& folder, const std::string& source, con
       << ",\n  \"canonical_unit\": \"V\",\n  \"display_unit\": " << quoted(unit)
       << ",\n  \"total_frames\": " << total << ",\n  \"channel_names\": [";
     for (size_t i=0;i<names.size();++i) { if (i) f << ','; f << quoted(names[i]); }
-    f << "],\n  \"segments\": [";
+    f << "]";
+    if (source == "hantek_sdk_direct_normal") {
+        f << ",\n  \"hardware_range_indices\": [";
+        for (size_t i = 0; i < ranges.size(); ++i) { if (i) f << ','; f << ranges[i]; }
+        f << "],\n  \"hardware_volts_per_div\": [";
+        for (size_t i = 0; i < ranges.size(); ++i) {
+            if (i) f << ',';
+            f << kHardwareVoltsPerDiv.at(ranges[i]);
+        }
+        f << "]";
+    }
+    f << ",\n  \"segments\": [";
     for (size_t i=0;i<seg.size();++i) {
         if (i) f << ',';
         f << "\n    {\"file\": " << quoted(seg[i].name) << ", \"start_index\": " << seg[i].startIndex << ", \"frames\": " << seg[i].count << "}";
@@ -341,7 +377,8 @@ static int record(const Args& args, bool displayOnly = false) {
     else if (source == "hantek") device = std::make_unique<HantekDevice>();
 #endif
     else throw std::runtime_error("Unknown source or unsupported OS: " + source);
-    const double rate = device->connect(requested, mask);
+    const auto ranges = parseHardwareRanges(args);
+    const double rate = device->connect(requested, mask, ranges);
     // Repeated NORMAL trigger windows are not known to be gapless.
     if (!std::isfinite(rate) || rate <= 0) throw std::runtime_error("Invalid acquired sample rate");
     fs::path folder;
@@ -417,7 +454,7 @@ static int record(const Args& args, bool displayOnly = false) {
                 }
             }
             close();
-            writeMetadata(folder, device->source(), device->continuity(), names, mask, requested, rate, unit, written, segments);
+            writeMetadata(folder, device->source(), device->continuity(), names, mask, requested, rate, unit, written, segments, ranges);
         } catch (...) { writerError = std::current_exception(); shouldStop = true; }
     });
     // CRT preview has its own small nonblocking queue. The worker consumes

@@ -4,6 +4,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { CrtRunConfig } from '../shared/injectorConfig'
+import { defaultHardwareRanges, validHardwareRanges } from '../shared/hardwareRanges'
 
 const dirname = path.dirname(fileURLToPath(import.meta.url))
 let window: BrowserWindow | null = null
@@ -21,6 +22,7 @@ type RecordingConfig = {
   segmentMb: number
   unit: 'V' | 'mV'
   names: string[]
+  rangeIndices?: number[]
   injector?: CrtRunConfig
   cloud?: CrtRunConfig
 }
@@ -219,10 +221,13 @@ app.whenReady().then(() => {
     const names = cfg.names
     if (!Array.isArray(names) || names.length !== 4 || names.some(s => typeof s !== 'string' || !s.trim() || s.length > 60 || s.includes('|')))
       throw new Error('请设置四个有效的通道名称，不能使用 |')
+    const rangeIndices = cfg.rangeIndices === undefined ? defaultHardwareRanges() : cfg.rangeIndices
+    if (!validHardwareRanges(rangeIndices)) throw new Error('无效的硬件量程配置')
     const args = ['--mode', displayOnly ? 'view' : 'record', '--source', cfg.source,
       '--mask', String(numeric(cfg.mask, 1, 15, '通道')),
       '--rate', String(numeric(cfg.rate, 100, 1000000000, '采样率')),
-      '--unit', cfg.unit, '--names', names.join('|')]
+      '--unit', cfg.unit, '--names', names.join('|'),
+      '--range-indices', rangeIndices.join(',')]
     if (!displayOnly) args.push(
       '--output', requirePath(cfg.output, '保存目录'),
       '--segment-seconds', String(numeric(cfg.segmentSeconds, 1, 3600, '分段秒数')),

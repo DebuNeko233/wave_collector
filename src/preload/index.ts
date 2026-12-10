@@ -12,6 +12,8 @@ export interface RecordingConfig {
   segmentMb: number
   unit: Unit
   names: string[]
+  /** SDK vertical range indices, in physical CH1–CH4 order. */
+  rangeIndices: number[]
   /** Display-only CRT configuration; raw captured data are never TTL-filtered. */
   injector?: CrtRunConfig
   cloud?: CrtRunConfig

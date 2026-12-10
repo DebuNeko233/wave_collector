@@ -13,7 +13,8 @@ extern "C" __declspec(dllimport) ULONG WINAPI dsoSFGetSampleRate(WORD timeDiv, W
 
 class HantekDevice final : public Device {
     static constexpr WORD kVPos = 128;
-    static constexpr WORD kVoltDiv = 7; // 500 mV/div per official SDK range table.
+    static_assert(kHardwareVoltsPerDiv.size() == MAX_VOLTDIV_NUM);
+    std::array<float, 4> adcVoltsPerCode_{};
     static constexpr ULONG kReadLen = 4096; // safe within 64K shared hardware memory.
     WORD deviceIndex_ = 0;
     CONTROLDATA control_{};
@@ -58,7 +59,7 @@ public:
         for (const auto& item : table) rates.push_back(item.first);
         return rates;
     }
-    double connect(double requested, int mask) override {
+    double connect(double requested, int mask, const HardwareRanges& ranges) override {
         selected_ = channelsFromMask(mask);
         const auto rates = rateTable(mask);
         const auto match = std::find_if(rates.begin(), rates.end(), [&](const auto& p) {
@@ -89,7 +90,8 @@ public:
         relay_.nTrigSource = control_.nTriggerSource;
         for (int ch = 0; ch < 4; ++ch) {
             relay_.bCHEnable[ch] = ((mask >> ch) & 1) ? 1U : 0U;
-            relay_.nCHVoltDIV[ch] = kVoltDiv;
+            relay_.nCHVoltDIV[ch] = static_cast<WORD>(ranges.at(ch));
+            adcVoltsPerCode_[ch] = static_cast<float>(8.0 * kHardwareVoltsPerDiv.at(ranges.at(ch)) / 255.0);
             relay_.nCHCoupling[ch] = DC;
             relay_.bCHBWLimit[ch] = 0;
             raw_[ch].resize(kReadLen);
@@ -106,7 +108,7 @@ public:
                                           control_.nCHSet, control_.nTriggerSource, 0),
               "dsoHTSetRamAndTrigerControl");
         for (int ch : selected_) {
-            check(dsoHTSetCHPos(deviceIndex_, kVoltDiv, kVPos,
+            check(dsoHTSetCHPos(deviceIndex_, relay_.nCHVoltDIV[ch], kVPos,
                                  static_cast<WORD>(ch), 4), "dsoHTSetCHPos");
         }
         check(dsoHTSetVTriggerLevel(deviceIndex_, kVPos, 4),
@@ -142,12 +144,11 @@ public:
             throw std::runtime_error("HT6004BX returned an invalid capture length");
         dst.resize(n * selected_.size());
         // Vendor VCDSO::Hard::ReadData describes (ADC - lever) * 8 * V/div / 255.
-        // kVoltDiv=7 => 500 mV/div; this is nominal and not a calibrated reading.
-        constexpr float voltsPerDivision = 0.5f;
+        // Per physical channel: nominal scaling, not a calibrated reading.
         for (size_t i = 0; i < n; ++i)
             for (size_t j = 0; j < selected_.size(); ++j)
                 dst[i * selected_.size() + j] =
-                    (static_cast<float>(raw_[selected_[j]][i]) - kVPos) * (8.0f * voltsPerDivision / 255.0f);
+                    (static_cast<float>(raw_[selected_[j]][i]) - kVPos) * adcVoltsPerCode_[selected_[j]];
         return n;
     }
     std::string source() const override { return "hantek_sdk_direct_normal"; }
