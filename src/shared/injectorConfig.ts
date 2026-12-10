@@ -22,6 +22,7 @@ export interface InjectorConfig {
 }
 
 export type PointWindowMode = 'count' | 'time' | 'phosphor'
+export type TrajectoryLinkPolicy = 'strict' | 'adaptive' | 'continuous'
 export interface PointWindowConfig {
   windowMode: PointWindowMode
   pointLimit: number
@@ -30,6 +31,9 @@ export interface PointWindowConfig {
   trajectoryTauSeconds?: number
   trajectoryDwell?: boolean
   trajectoryGlow?: boolean
+  trajectoryLinkPolicy?: TrajectoryLinkPolicy
+  trajectoryAntialias?: boolean
+  trajectoryVisibilityFloor?: boolean
 }
 export type CrtRunConfig = InjectorConfig & Partial<PointWindowConfig> & {
   rasterWidth?: number

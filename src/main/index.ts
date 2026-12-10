@@ -53,6 +53,8 @@ function crtFlags(cfg: CrtRunConfig): string[] {
     throw new Error('无效的点云保留方式')
   const render = cfg.renderMode ?? 'points'
   if (!['points','trajectory'].includes(render)) throw new Error('无效的轨迹渲染方式')
+  const link = cfg.trajectoryLinkPolicy ?? 'strict'
+  if (!['strict','adaptive','continuous'].includes(link)) throw new Error('无效的轨迹连接策略')
   return ['--crt-enabled', '1',
     '--crt-x', String(numeric(cfg.xChannel, 0, 3, 'CRT X')),
     '--crt-y', String(numeric(cfg.yChannel, 0, 3, 'CRT Y')),
@@ -72,6 +74,9 @@ function crtFlags(cfg: CrtRunConfig): string[] {
     '--crt-render', render,
     '--crt-tau', finite(cfg.trajectoryTauSeconds ?? .2, .02, 15, '轨迹余辉'),
     '--crt-dwell', cfg.trajectoryDwell === false ? '0' : '1',
+    '--crt-link', link,
+    '--crt-aa', cfg.trajectoryAntialias === false ? '0' : '1',
+    '--crt-floor', cfg.trajectoryVisibilityFloor === false ? '0' : '1',
     '--crt-points', String(numeric(cfg.pointLimit ?? 100000, 1000, 1000000, '点数上限')),
     '--crt-seconds', finite(cfg.windowSeconds ?? 2.5, .001, 60, '保留时间'),
     '--crt-clear', String(numeric(cfg.clearToken ?? 0, 0, 2147483647, '清屏序号')),

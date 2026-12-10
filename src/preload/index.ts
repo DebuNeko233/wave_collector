@@ -49,6 +49,9 @@ export type AcqEvent = {
   window_mode?: PointWindowMode
   window_seconds?: number
   trajectory_skipped_links?: number
+  trajectory_drawn_links?: number
+  trajectory_approximate_links?: number
+  trajectory_voltage_limit?: number
   retained_points?: number
   in_view_points?: number
   occupied_pixels?: number

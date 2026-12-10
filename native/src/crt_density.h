@@ -27,7 +27,8 @@ struct CrtConfig {
     std::string window = "legacy";
     std::uint32_t pointLimit = 100000;
     double windowSeconds = 2.5;
-    bool trajectory = false, dwell = true;
+    bool trajectory = false, dwell = true, antialias = true, visibilityFloor = true;
+    std::string linkPolicy = "strict";
     double trajectoryTau = 0.2;
     std::uint64_t clearToken = 0;
     std::uint64_t requestId = 0;
@@ -73,6 +74,11 @@ static CrtConfig crtConfiguration(const Args& a) {
         throw std::runtime_error("CRT trajectory requires a retained window");
     c.trajectoryTau = crtNumber(a, "--crt-tau", .2, .02, 15);
     c.dwell = a.integer("--crt-dwell", 1, 0, 1) != 0;
+    c.linkPolicy = a.get("--crt-link", "strict");
+    if (c.linkPolicy != "strict" && c.linkPolicy != "adaptive" && c.linkPolicy != "continuous")
+        throw std::runtime_error("Invalid CRT link policy");
+    c.antialias = a.integer("--crt-aa", 1, 0, 1) != 0;
+    c.visibilityFloor = a.integer("--crt-floor", 1, 0, 1) != 0;
     c.pointLimit = static_cast<std::uint32_t>(a.integer("--crt-points", 100000, 1000, 1000000));
     c.windowSeconds = crtNumber(a, "--crt-seconds", 2.5, 0.001, 60);
     c.clearToken = static_cast<std::uint64_t>(a.integer("--crt-clear", 0, 0, 2147483647));
@@ -123,7 +129,7 @@ class CrtDensity {
     // towards N even if it lies outside the chosen display coordinate range.
     // The native engine keeps raw X/Y so display calibration can be changed
     // without pretending older points belonged to the new coordinate mapping.
-    struct Point { std::uint64_t sample; float x, y; std::uint32_t pixel; bool linked; };
+    struct Point { std::uint64_t sample; float x, y; std::uint32_t pixel; std::uint8_t link; };
     static constexpr std::uint32_t Outside = UINT32_MAX;
     static constexpr std::size_t MaxPoints = 1000000;
     std::vector<Point> ring_;
@@ -166,12 +172,12 @@ class CrtDensity {
             evict();
         }
     }
-    void retain(float x, float y, std::uint64_t sample, std::uint32_t pos, bool linked) {
+    void retain(float x, float y, std::uint64_t sample, std::uint32_t pos, std::uint8_t link) {
         if (size_ >= c_.pointLimit) {
             lastCountEviction_ = oldest().sample;
             evict();
         }
-        ring_[(head_ + size_) % MaxPoints] = {sample, x, y, pos, linked};
+        ring_[(head_ + size_) % MaxPoints] = {sample, x, y, pos, link};
         ++size_;
         if (pos != Outside) {
             ++counts_[pos];
@@ -280,9 +286,12 @@ public:
                 const auto pos = pixel(x, y);
                 if (pos == Outside) ++outside_;
                 // Only successive visible samples in THIS acquisition block may be connected.
-                const bool linked = b.trajectoryLinks && i > 0 && size_ &&
+                const bool adjacent = i > 0 && size_ &&
                     ring_[(head_ + size_ - 1) % MaxPoints].sample + 1 == latestSample_;
-                retain(x, y, latestSample_, pos, linked);
+                // 0=break, 1=known capture block, 2=unverified file adjacency.
+                const std::uint8_t link = adjacent ?
+                    (b.trajectoryLinks ? 1 : b.approximateLinks ? 2 : 0) : 0;
+                retain(x, y, latestSample_, pos, link);
                 continue;
             }
             const double u = c_.width / 2.0 +
@@ -303,48 +312,94 @@ public:
         // Expire using the latest captured frame, including TTL blanked frames.
         expire(latestSample_);
     }
-    // Q12 energy per retained sample; interpolation is display-only.
-    std::vector<std::uint32_t> trajectoryEnergy(std::uint64_t& skipped) const {
+    // Q12 optical energy, separate from raw measurement counts.
+    struct TrajectoryStats {
+        uint64_t drawn = 0, approximate = 0, skipped = 0;
+        double voltageLimit = 0;
+    };
+    static double voltageStep(const Point& a, const Point& b) {
+        return std::max(std::abs(double(a.x)-b.x), std::abs(double(a.y)-b.y));
+    }
+    double adaptiveVoltageLimit() const {
+        // Robust original-voltage step estimate; independent of zoom.
+        std::vector<double> steps;
+        steps.reserve(4096);
+        const auto stride = std::max<size_t>(1, size_ / 4096);
+        for (size_t i = 1; i < size_ && steps.size() < 4096; i += stride) {
+            const auto& p = ring_[(head_ + i) % MaxPoints];
+            const auto& prev = ring_[(head_ + i - 1) % MaxPoints];
+            if (!p.link || prev.sample + 1 != p.sample) continue;
+            const auto d = voltageStep(prev,p);
+            if (d > 0 && std::isfinite(d)) steps.push_back(d);
+        }
+        if (steps.empty()) return 0;
+        auto mid = steps.begin() + (steps.size()-1)/2;
+        std::nth_element(steps.begin(), mid, steps.end());
+        return std::max(1e-8, 6.0 * *mid);
+    }
+    std::vector<std::uint32_t> trajectoryEnergy(TrajectoryStats& stats) const {
         std::vector<std::uint32_t> energy(counts_.size(), 0);
         constexpr std::uint32_t unit = 4096;
-        constexpr int maxSteps = 32;
+        constexpr int strictMaxSteps = 32;
         std::size_t budget = 2000000;
         constexpr std::size_t lutSize = 2048;
         std::array<std::uint32_t, lutSize + 1> lut{};
         for (std::size_t i = 0; i <= lutSize; ++i)
             lut[i] = static_cast<std::uint32_t>(std::lround(unit * std::exp(-8.0 * i / lutSize)));
         const double ageScale = lutSize / (8.0 * c_.trajectoryTau * rate_);
-        const auto deposit = [&](std::uint32_t pixel, std::uint32_t value) {
-            energy[pixel] = static_cast<std::uint32_t>(std::min<std::uint64_t>(
-                UINT32_MAX, std::uint64_t(energy[pixel]) + value));
+        if (c_.linkPolicy == "adaptive") stats.voltageLimit = adaptiveVoltageLimit();
+        const auto deposit = [&](int x, int y, std::uint32_t value) {
+            if (x < 0 || x >= c_.width || y < 0 || y >= c_.height || !value) return;
+            auto& e = energy[static_cast<size_t>(y) * c_.width + x];
+            e = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                UINT32_MAX, std::uint64_t(e) + value));
         };
-        // Newest first; reserve bounded interpolation work for recent light.
         for (std::size_t i = size_; i > 0; --i) {
             const auto& p = ring_[(head_ + i - 1) % MaxPoints];
             if (p.pixel == Outside) continue;
             const double age = double(latestSample_ - p.sample) * ageScale;
             if (age >= lutSize) continue;
             const auto weight = lut[static_cast<std::size_t>(age)];
-            if (i > 1 && p.linked) {
+            const int x1 = int(p.pixel % c_.width), y1 = int(p.pixel / c_.width);
+            if (i > 1 && p.link) {
                 const auto& prev = ring_[(head_ + i - 2) % MaxPoints];
                 if (prev.pixel != Outside && prev.sample + 1 == p.sample) {
                     const int x0 = int(prev.pixel % c_.width), y0 = int(prev.pixel / c_.width);
-                    const int x1 = int(p.pixel % c_.width), y1 = int(p.pixel / c_.width);
-                    const int steps = std::max(std::abs(x1 - x0), std::abs(y1 - y0));
-                    if (steps > 0 && steps <= maxSteps && budget >= static_cast<std::size_t>(steps)) {
-                        budget -= steps;
+                    const int dx = x1-x0, dy = y1-y0;
+                    const int steps = std::max(std::abs(dx), std::abs(dy));
+                    const bool allowed = c_.linkPolicy == "strict" ?
+                        (p.link == 1 && steps <= strictMaxSteps) :
+                        (c_.linkPolicy == "continuous" || voltageStep(prev,p) <= stats.voltageLimit);
+                    const size_t work = static_cast<size_t>(steps) * (c_.antialias ? 2 : 1);
+                    if (steps > 0 && allowed && budget >= work) {
+                        budget -= work;
+                        ++stats.drawn;
+                        if (p.link == 2) ++stats.approximate;
+                        // Optical visibility compensation, not measured dwell.
+                        const auto minEnergy = c_.visibilityFloor ? (weight * 20U / 100U) : 0U;
                         for (int k = 1; k <= steps; ++k) {
-                            const int x = x0 + static_cast<int>(std::lround(double(x1 - x0) * k / steps));
-                            const int y = y0 + static_cast<int>(std::lround(double(y1 - y0) * k / steps));
-                            const auto amount = c_.dwell ? weight / steps + (k <= int(weight % steps) ? 1U : 0U) : weight;
-                            deposit(static_cast<std::uint32_t>(y * c_.width + x), amount);
+                            const auto physical = c_.dwell ? weight / steps + (k <= int(weight % steps) ? 1U : 0U) : weight;
+                            const auto amount = std::max(physical, minEnergy);
+                            const double x = x0 + double(dx) * k / steps;
+                            const double y = y0 + double(dy) * k / steps;
+                            if (!c_.antialias) {
+                                deposit(int(std::lround(x)), int(std::lround(y)), amount);
+                            } else if (std::abs(dx) >= std::abs(dy)) {
+                                const int xx = int(std::lround(x)), yy = int(std::floor(y));
+                                const auto secondary = static_cast<uint32_t>(std::lround(amount * (y-yy)));
+                                deposit(xx, yy, amount-secondary); deposit(xx, yy+1, secondary);
+                            } else {
+                                const int xx = int(std::floor(x)), yy = int(std::lround(y));
+                                const auto secondary = static_cast<uint32_t>(std::lround(amount * (x-xx)));
+                                deposit(xx, yy, amount-secondary); deposit(xx+1, yy, secondary);
+                            }
                         }
                         continue;
                     }
-                    if (steps > 0) ++skipped;
+                    if (steps > 0) ++stats.skipped;
                 }
             }
-            deposit(p.pixel, weight);
+            deposit(x1,y1,weight);
         }
         return energy;
     }
@@ -353,8 +408,8 @@ public:
         std::uint64_t inView = 0;
         std::uint32_t peak = 0;
         for (auto count : counts_) if (count) { ++occupied; inView += count; peak = std::max(peak, count); }
-        std::uint64_t skipped = 0;
-        const auto energy = c_.trajectory ? trajectoryEnergy(skipped) : std::vector<std::uint32_t>{};
+        TrajectoryStats trajectoryStats;
+        const auto energy = c_.trajectory ? trajectoryEnergy(trajectoryStats) : std::vector<std::uint32_t>{};
         const auto& raster = c_.trajectory ? energy : counts_;
         const bool phosphor = !c_.trajectory && c_.window == "phosphor";
         const std::size_t cell = phosphor ? 5 : 4;
@@ -404,7 +459,11 @@ public:
           << ",\"encoding\":\"" << (c_.trajectory ? (dense ? "dense_u32_energy" : "sparse_u32_u32_energy") :
                   (dense ? (phosphor ? "dense_u32_age8" : "dense_u32") :
                   (phosphor ? "sparse_u32_u32_age8" : "sparse_u32_u32"))) << "\""
-          << ",\"trajectory_skipped_links\":" << skipped
+          << ",\"trajectory_skipped_links\":" << trajectoryStats.skipped
+          << ",\"trajectory_drawn_links\":" << trajectoryStats.drawn
+          << ",\"trajectory_approximate_links\":" << trajectoryStats.approximate
+          << ",\"trajectory_voltage_limit\":" << trajectoryStats.voltageLimit
+          << ",\"trajectory_link_policy\":" << quoted(c_.linkPolicy)
           << ",\"data_base64\":\"" << crtBase64(bytes) << "\""
           << ",\"window_mode\":\"" << c_.window << "\""
           << ",\"window_seconds\":" << c_.windowSeconds

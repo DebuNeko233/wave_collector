@@ -1,4 +1,4 @@
-import type { InjectorConfig, PointWindowMode } from '../../shared/injectorConfig'
+import type { InjectorConfig, PointWindowMode, TrajectoryLinkPolicy } from '../../shared/injectorConfig'
 import { injectorDefaults } from './injectorCRT'
 import { defaultScopeDisplay, TIME_DIV_SECONDS, VOLTS_DIV } from './scopeDisplay'
 
@@ -12,13 +12,16 @@ export interface ReplayPointProfile {
   tau: number
   dwell: boolean
   glow: boolean
+  linkPolicy: TrajectoryLinkPolicy
+  antialias: boolean
+  visibilityFloor: boolean
   grid: boolean
   gate: ReplayGate
 }
 export const replayProfile = (injector = false): ReplayPointProfile => ({
   appearance: { ...injectorDefaults, persistenceSeconds: .2 },
   renderMode: 'points', retention: 'count', pointLimit: injector ? 100000 : 20000,
-  windowSeconds: .1, tau: .2, dwell: true, glow: true, grid: !injector, gate: 'unverified'
+  windowSeconds: .1, tau: .2, dwell: true, glow: true, linkPolicy: 'adaptive', antialias: true, visibilityFloor: true, grid: !injector, gate: 'unverified'
 })
 export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi,v))
 const valid = (v: unknown, lo: number, hi: number): v is number =>
@@ -44,7 +47,8 @@ export function restorePoint(p:ReplayPointProfile, input:unknown) {
   if(valid(a.pointLimit,1000,1000000)&&Number.isInteger(a.pointLimit))p.pointLimit=a.pointLimit
   if(valid(a.windowSeconds,.001,60))p.windowSeconds=a.windowSeconds
   if(valid(a.tau,.02,15))p.tau=a.tau
-  for(const k of ['dwell','glow','grid'] as const)if(typeof a[k]==='boolean')p[k]=a[k]
+  if(a.linkPolicy==='strict'||a.linkPolicy==='adaptive'||a.linkPolicy==='continuous')p.linkPolicy=a.linkPolicy
+  for(const k of ['dwell','glow','grid','antialias','visibilityFloor'] as const)if(typeof a[k]==='boolean')p[k]=a[k]
   // Gate is intentionally not restored across different recording sessions.
   p.gate='unverified'
 }

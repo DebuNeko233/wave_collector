@@ -233,7 +233,7 @@ export class InjectorCRT {
     // Preserve new sample points queued before the very first canvas paint.
     this.lastPaint = 0
   }
-  paint(ctx: CanvasRenderingContext2D, width: number, height: number, cfg: InjectorConfig, now = performance.now(), trajectoryGlow = true) {
+  paint(ctx: CanvasRenderingContext2D, width: number, height: number, cfg: InjectorConfig, now = performance.now(), trajectoryGlow = true, trajectoryAntialias = true) {
     if (!this.densityMode) this.fit(width, height)
     if (!this.offscreen || !this.image) return
     if (!this.snapshot) this.decay(cfg, now)
@@ -273,7 +273,7 @@ export class InjectorCRT {
     const exposure = Math.max(.01, cfg.brightness)
     for (let i = 0; i < n; ++i) {
       const count = this.grid[i]
-      const glow = this.trajectory ? Math.min(1, Math.log1p(count / 4096) * .65 * exposure)
+      const glow = this.trajectory ? Math.min(1, Math.log1p(count / 4096) * .9 * exposure)
         : this.snapshot
         ? (count > 0 ? Math.min(1, Math.log1p(count) * .38 * exposure) *
             ageLut[this.age[i]] : 0)
@@ -331,7 +331,7 @@ export class InjectorCRT {
     const ox = (width - rasterW) / 2
     const oy = (height - rasterH) / 2
     ctx.save()
-    ctx.imageSmoothingEnabled = false
+    ctx.imageSmoothingEnabled = this.trajectory && trajectoryAntialias
     ctx.fillStyle = light ? '#ffffff' : '#070d0f'
     ctx.fillRect(0, 0, width, height)
     if (!this.snapshot && cfg.pointSizePx > 1) {

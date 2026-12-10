@@ -43,5 +43,8 @@ export interface PlaybackFrame {
     count_limited?: boolean
     bounds?: [number, number, number, number]
     trajectory_skipped_links?: number
+    trajectory_drawn_links?: number
+    trajectory_approximate_links?: number
+    trajectory_voltage_limit?: number
   }
 }

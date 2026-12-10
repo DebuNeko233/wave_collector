@@ -43,8 +43,8 @@ const xyAppearance = reactive<InjectorConfig>({
   centerXV: 0, centerYV: 0, pixelsPerVX: 160, pixelsPerVY: 160,
   brightness: 1.2, pointSizePx: 1, background: 'dark'
 })
-const xyWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 20000, windowSeconds: 2.5, renderMode: 'points', trajectoryTauSeconds: .2, trajectoryDwell: true, trajectoryGlow: true })
-const injectorWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 100000, windowSeconds: 2.5, renderMode: 'points', trajectoryTauSeconds: .2, trajectoryDwell: true, trajectoryGlow: true })
+const xyWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 20000, windowSeconds: 2.5, renderMode: 'points', trajectoryTauSeconds: .2, trajectoryDwell: true, trajectoryGlow: true, trajectoryLinkPolicy: 'adaptive', trajectoryAntialias: true, trajectoryVisibilityFloor: true })
+const injectorWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 100000, windowSeconds: 2.5, renderMode: 'points', trajectoryTauSeconds: .2, trajectoryDwell: true, trajectoryGlow: true, trajectoryLinkPolicy: 'adaptive', trajectoryAntialias: true, trajectoryVisibilityFloor: true })
 const isPointMode = computed(() => scopeMode.value === 'xy' || scopeMode.value === 'injector')
 const activeAppearance = computed(() => scopeMode.value === 'injector' ? injector : xyAppearance)
 const activeWindow = computed(() => scopeMode.value === 'injector' ? injectorWindow : xyWindow)
@@ -68,6 +68,8 @@ const lastReplayMode = ref<'xy' | 'injector'>('injector')
 const crt = new InjectorCRT()
 const crtCounts = reactive({ dropped: 0 })
 const trajectorySkipped = ref(0)
+const trajectoryDrawn = ref(0)
+const trajectoryApproximate = ref(0)
 let lastDisplayLossLog = 0
 const crtFullFrame = ref(false)
 const crtGeneration = ref(0)
@@ -95,7 +97,8 @@ const crtGeometryKey = computed(() => {
     c.ttlThresholdV, c.ttlDelaySamples, c.centerXV, c.centerYV,
     c.pixelsPerVX, c.pixelsPerVY, c.invertX, c.invertY,
     c.windowMode, c.pointLimit, c.windowSeconds, c.clearToken,
-    c.renderMode, c.trajectoryTauSeconds, c.trajectoryDwell
+    c.renderMode, c.trajectoryTauSeconds, c.trajectoryDwell,
+    c.trajectoryLinkPolicy, c.trajectoryAntialias, c.trajectoryVisibilityFloor
   ])
 })
 const crtReconfiguring = ref(false)
@@ -351,7 +354,7 @@ function drawScope() {
     const a = activeAppearance.value
     ctx.fillStyle = a.background === 'white' ? '#ffffff' : '#070d0f'
     ctx.fillRect(0, 0, width, height)
-    crt.paint(ctx, width, height, a, performance.now(), activeWindow.value.trajectoryGlow !== false)
+    crt.paint(ctx, width, height, a, performance.now(), activeWindow.value.trajectoryGlow !== false, activeWindow.value.trajectoryAntialias !== false)
     if (activePointGrid.value) {
       const scale = Math.min(width / 800, height / 500)
       const rw = 800 * scale, rh = 500 * scale
@@ -579,6 +582,8 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
           crt.ingestDensity({ ...event, data: event.data_base64 }, activeAppearance.value)) {
         syncInjectorStats()
         trajectorySkipped.value = event.trajectory_skipped_links ?? 0
+        trajectoryDrawn.value = event.trajectory_drawn_links ?? 0
+        trajectoryApproximate.value = event.trajectory_approximate_links ?? 0
         retained.points = event.retained_points ?? 0
         retained.inView = event.in_view_points ?? 0
         retained.pixels = event.occupied_pixels ?? 0
@@ -719,6 +724,9 @@ onMounted(async () => {
         if (typeof input.trajectoryTauSeconds === 'number' && Number.isFinite(input.trajectoryTauSeconds) && input.trajectoryTauSeconds >= .02 && input.trajectoryTauSeconds <= 15) target.trajectoryTauSeconds = input.trajectoryTauSeconds
         if (typeof input.trajectoryDwell === 'boolean') target.trajectoryDwell = input.trajectoryDwell
         if (typeof input.trajectoryGlow === 'boolean') target.trajectoryGlow = input.trajectoryGlow
+        if (input.trajectoryLinkPolicy === 'strict' || input.trajectoryLinkPolicy === 'adaptive' || input.trajectoryLinkPolicy === 'continuous') target.trajectoryLinkPolicy = input.trajectoryLinkPolicy
+        if (typeof input.trajectoryAntialias === 'boolean') target.trajectoryAntialias = input.trajectoryAntialias
+        if (typeof input.trajectoryVisibilityFloor === 'boolean') target.trajectoryVisibilityFloor = input.trajectoryVisibilityFloor
         if (input.windowMode && ['count','time','phosphor'].includes(input.windowMode))
           target.windowMode = input.windowMode
         if (Number.isInteger(input.pointLimit) && input.pointLimit! >= 1000 && input.pointLimit! <= 1000000)
@@ -1159,6 +1167,11 @@ async function exportCsv() {
                   :options="[{ label: '点云', value: 'points' }, { label: 'CRT 轨迹', value: 'trajectory' }]" />
               </div>
               <template v-if="activeWindow.renderMode === 'trajectory'">
+                <div class="field"><label>轨迹连接策略</label><el-select v-model="activeWindow.trajectoryLinkPolicy" :disabled="pointHeld || replaying">
+                  <el-option label="严格 · 已知采集块" value="strict"/><el-option label="自适应 · 电压变化" value="adaptive"/><el-option label="连续 · 近似连接" value="continuous"/>
+                </el-select></div>
+                <div class="scope-switches"><label><span>抗锯齿</span><el-switch v-model="activeWindow.trajectoryAntialias" :disabled="pointHeld || replaying" size="small"/></label>
+                  <label><span>最低亮度</span><el-switch v-model="activeWindow.trajectoryVisibilityFloor" :disabled="pointHeld || replaying" size="small"/></label></div>
                 <div class="field"><label>荧光余辉 (s)</label>
                   <el-input-number v-model="activeWindow.trajectoryTauSeconds" :min=".02" :max="15"
                     :step=".05" :precision="2" :disabled="pointHeld || replaying" controls-position="right" />
@@ -1167,7 +1180,7 @@ async function exportCsv() {
                   <label><span>驻留亮度</span><el-switch v-model="activeWindow.trajectoryDwell" :disabled="pointHeld || replaying" size="small" /></label>
                   <label><span>荧光光晕</span><el-switch v-model="activeWindow.trajectoryGlow" size="small" /></label>
                 </div>
-                <small v-if="trajectorySkipped && cloudHasData">轨迹长跳变 / 插值预算跳过 {{ formatCount(trajectorySkipped) }} 段</small>
+                <small v-if="cloudHasData">绘制 {{ formatCount(trajectoryDrawn) }} 段 · 近似 {{ formatCount(trajectoryApproximate) }} · 跳过 {{ formatCount(trajectorySkipped) }}</small>
               </template>
               <div class="field"><label>保留方式</label>
                 <el-segmented v-model="activeWindow.windowMode" block :disabled="pointHeld || replaying"

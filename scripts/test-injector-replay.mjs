@@ -181,6 +181,53 @@ try {
   assert.ok(lit.has(at(425)), 'next visible run is rendered')
   assert.ok(!lit.has(at(460)), 'long jump must not invent a line')
   console.log('PASS: CRT trajectory energy, TTL breaks, bounded interpolation')
+  // The adaptive threshold is defined in volts, not in screen pixels.
+  const zoomed = run(['--mode','replay-injector','--input',trajectoryFile,
+    '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-ttl','2','--crt-gate','high','--crt-threshold','2.5',
+    '--crt-window','count','--crt-render','trajectory','--crt-link','adaptive',
+    '--crt-px-x','350','--crt-px-y','350']).filter(e=>e.type==='crt_density').at(-1)
+  const energyMap = e => {
+    const buf=Buffer.from(e.data_base64,'base64'), map=new Map()
+    if(e.encoding==='dense_u32_energy') {
+      for(let k=0;k<buf.length;k+=4)if(buf.readUInt32LE(k))map.set(k/4,buf.readUInt32LE(k))
+    } else {
+      assert.equal(e.encoding,'sparse_u32_u32_energy')
+      for(let k=0;k<buf.length;k+=8)if(buf.readUInt32LE(k+4))map.set(buf.readUInt32LE(k),buf.readUInt32LE(k+4))
+    }
+    return map
+  }
+  const z=energyMap(zoomed)
+  assert.equal(zoomed.trajectory_drawn_links,2)
+  assert.ok(z.get(at(417))>500,'35px valid segment must remain visible after zoom')
+  assert.ok(!z.has(at(450)),'never connect through hidden TTL')
+  assert.ok(!z.has(at(600)),'reject anomalous voltage jump')
+  // Legacy .zwraw has no trigger boundary index. Strict stays points, adaptive
+  // reconstructs only adjacent plausible samples within the same read block.
+  const oldRaw=join(tmp,'legacy_trajectory.zwraw')
+  const samples=[0,.1,.2,.3,1]
+  const raw=Buffer.alloc(64+samples.length*8)
+  raw.write('ZWRAW01',0,'ascii');raw.writeUInt32LE(1,8);raw.writeUInt32LE(3,12)
+  raw.writeUInt32LE(2,16);raw.writeUInt32LE(1,20);raw.writeDoubleLE(1000,24)
+  raw.writeBigUInt64LE(BigInt(samples.length),40)
+  samples.forEach((v,i)=>{raw.writeFloatLE(v,64+i*8);raw.writeFloatLE(0,68+i*8)})
+  writeFileSync(oldRaw,raw)
+  const oldArgs='frame --play-position 4 --play-count 5 --crt-enabled 1 --crt-x 0 --crt-y 1 --crt-gate raw --crt-window count --crt-render trajectory --crt-px-x 350 '
+  const oldPlayback=spawnSync(bin,['--mode','playback','--input',oldRaw],{
+    encoding:'utf8',input:oldArgs+'--crt-link strict\n'+oldArgs+'--crt-link adaptive\n'+oldArgs+'--crt-link continuous\nclose\n',
+    timeout:15000,maxBuffer:8*1024*1024
+  })
+  assert.equal(oldPlayback.status,0,oldPlayback.stdout+oldPlayback.stderr)
+  const oldEvents=oldPlayback.stdout.trim().split('\n').map(JSON.parse)
+  const oldFrames=oldEvents.filter(e=>e.type==='crt_density')
+  assert.equal(oldFrames.length,3)
+  assert.equal(oldFrames[0].trajectory_drawn_links,0)
+  assert.equal(oldFrames[1].trajectory_approximate_links,3)
+  assert.ok(energyMap(oldFrames[1]).has(at(417)))
+  assert.ok(!energyMap(oldFrames[1]).has(at(600)))
+  assert.ok(energyMap(oldFrames[2]).has(at(600)))
+  assert.ok(oldFrames.every(e=>e.retained_points===5))
+  console.log('PASS: adaptive zoom, visibility floor, legacy approximations and strict fallback')
+
   // Persistent playback protocol: two seeks in one native process.
   const playback = spawnSync(bin,['--mode','playback','--input',csvPath],{
     encoding:'utf8',input:'frame --play-position 100 --play-count 25\nframe --play-position 10 --play-count 3\nclose\n',

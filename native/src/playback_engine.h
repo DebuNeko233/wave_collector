@@ -110,6 +110,7 @@ public:
             Block block;
             block.start = first;
             block.trajectoryLinks = linked();
+            block.approximateLinks = !linked() && csv_.trajectoryLinks;
             std::string line;
             while (row < end && std::getline(csvFile_, line)) {
                 const auto cells = csvCells(line);
@@ -155,7 +156,7 @@ public:
                 rawOpen_ = seg;
             }
             Block b;
-            b.start = pos; b.frames = static_cast<size_t>(n); b.trajectoryLinks = indexed_;
+            b.start = pos; b.frames = static_cast<size_t>(n); b.trajectoryLinks = indexed_; b.approximateLinks = !indexed_;
             b.data.resize(static_cast<size_t>(n) * stride);
             rawFile_.clear();
             rawFile_.seekg(static_cast<std::streamoff>(sizeof(Header) + offset * stride * sizeof(float)));

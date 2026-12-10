@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { FolderOpened, VideoPlay, VideoPause, Download, Aim, Delete } from '@element-plus/icons-vue'
 import type { PlaybackInfo, PlaybackFrame } from '../../../shared/playback'
-import type { CrtRunConfig, PointWindowMode } from '../../../shared/injectorConfig'
+import type { CrtRunConfig, PointWindowMode, TrajectoryLinkPolicy } from '../../../shared/injectorConfig'
 import { InjectorCRT } from '../injectorCRT'
 import { autoVoltsPerDiv, defaultScopeDisplay, TIME_DIV_SECONDS, VOLTS_DIV } from '../scopeDisplay'
 import { replayProfile, restorePoint, restoreTime, readAppearance, fitPoint, panPoint, clamp } from '../replayDisplay'
@@ -24,6 +24,9 @@ const gate=computed<ReplayGate>({get:()=>injectorProfile.gate,set:v=>{injectorPr
 const tau=computed({get:()=>profile.value.tau,set:v=>{profile.value.tau=v}})
 const dwell=computed({get:()=>profile.value.dwell,set:v=>{profile.value.dwell=v}})
 const glow=computed({get:()=>profile.value.glow,set:v=>{profile.value.glow=v}})
+const linkPolicy=computed<TrajectoryLinkPolicy>({get:()=>profile.value.linkPolicy,set:v=>{profile.value.linkPolicy=v}})
+const antialias=computed({get:()=>profile.value.antialias,set:v=>{profile.value.antialias=v}})
+const visibilityFloor=computed({get:()=>profile.value.visibilityFloor,set:v=>{profile.value.visibilityFloor=v}})
 const timeSettings=reactive(defaultScopeDisplay())
 const grid=computed({get:()=>pointMode.value?profile.value.grid:timeSettings.showGrid,
   set:v=>{if(pointMode.value)profile.value.grid=v;else timeSettings.showGrid=v}})
@@ -76,6 +79,7 @@ function config(): CrtRunConfig | undefined {
     debugCandidate:xy||gate.value==='raw'?'raw':'none',
     windowMode:retention.value, windowSeconds:pointSeconds.value, pointLimit:pointLimit.value,
     renderMode:crtMode.value, trajectoryTauSeconds:tau.value, trajectoryDwell:dwell.value,
+    trajectoryLinkPolicy:linkPolicy.value, trajectoryAntialias:antialias.value, trajectoryVisibilityFloor:visibilityFloor.value,
     rasterWidth:800,rasterHeight:500}
 }
 function draw() {
@@ -97,7 +101,7 @@ function draw() {
     return
   }
   if(pointMode.value) {
-    crt.paint(ctx,w,h,appearance.value,performance.now(),glow.value)
+    crt.paint(ctx,w,h,appearance.value,performance.now(),glow.value,antialias.value)
     if(grid.value) {
       const scale=Math.min(w/800,h/500), rw=800*scale,rh=500*scale,x=(w-rw)/2,y=(h-rh)/2
       ctx.strokeStyle=appearance.value.background==='white'?'rgba(40,70,60,.14)':'rgba(140,180,166,.12)'
@@ -299,7 +303,7 @@ function keydown(e:KeyboardEvent){
 watch(mode,()=>{dragCancel();frame.value=null;crt.reset();draw()})
 const geometryKey=computed(()=>JSON.stringify([mode.value,windowSeconds.value,windowCount.value,
   timeSettings.secondsPerDiv,timeSettings.horizontalShiftDiv,
-  crtMode.value,gate.value,tau.value,dwell.value,retention.value,pointLimit.value,pointSeconds.value,
+  crtMode.value,gate.value,tau.value,dwell.value,linkPolicy.value,antialias.value,visibilityFloor.value,retention.value,pointLimit.value,pointSeconds.value,
   appearance.value.xChannel,appearance.value.yChannel,appearance.value.ttlChannel,
   appearance.value.ttlThresholdV,appearance.value.ttlDelaySamples,appearance.value.centerXV,appearance.value.centerYV,
   appearance.value.pixelsPerVX,appearance.value.pixelsPerVY,appearance.value.invertX,appearance.value.invertY]))
@@ -351,7 +355,7 @@ onBeforeUnmount(()=>{dead=true;stop();++serial;resize?.disconnect();window.remov
       <section class="playback-transport">
         <div class="playback-clock"><strong>{{ time(displayed) }}</strong><span>{{ time(maxFrame) }} · 标称采样时间</span></div>
         <el-slider :model-value="position" :max="Math.max(1,maxFrame)" :step="1" :disabled="!info"
-          :format-tooltip="time" @input="v=>seek(Number(v))" />
+          :format-tooltip="time" @input="(v: unknown)=>seek(Number(v))" />
         <div class="playback-controls">
           <el-button :disabled="!info" @click="stop();seek(0)">首帧</el-button>
           <el-button :disabled="!info" @click="stop();seek(position-1)">−1 帧</el-button>
@@ -388,11 +392,11 @@ onBeforeUnmount(()=>{dead=true;stop();++serial;resize?.disconnect();window.remov
             <dt>分段 / 大小</dt><dd>{{ info.segments }} / {{ (info.bytes/1000000000).toFixed(3) }} GB</dd>
             <dt>采集窗口索引</dt><dd>{{ info.capture_index?'有':'无' }}</dd>
           </dl>
-          <small v-if="info&&!info.trajectory_links">旧记录或时间基准不连续：仅实测点余辉，不补连线。</small>
+          <small v-if="info&&!info.trajectory_links">缺少可信采集窗口：严格模式仅绘点；自适应/连续模式可能近似连线，不证明硬件连续。</small>
         </section>
         <section class="settings-group">
           <h2>回放定位</h2>
-          <div class="field"><label>采样帧序号（从 0 开始）</label><el-input-number :model-value="position" :min="0" :max="maxFrame" :precision="0" :disabled="!info" @change="v=>seek(Number(v))" controls-position="right"/></div>
+          <div class="field"><label>采样帧序号（从 0 开始）</label><el-input-number :model-value="position" :min="0" :max="maxFrame" :precision="0" :disabled="!info" @change="(v: unknown)=>seek(Number(v))" controls-position="right"/></div>
         </section>
         <section v-if="!pointMode" class="settings-group">
           <div class="group-heading"><h2>示波显示</h2><el-button link size="small" @click="autoFit">自动适配</el-button><el-button link size="small" @click="resetDisplay">恢复默认</el-button></div>
@@ -436,6 +440,14 @@ onBeforeUnmount(()=>{dead=true;stop();++serial;resize?.disconnect();window.remov
             <div class="field"><label>亮度</label><el-input-number v-model="appearance.brightness" :min=".2" :max="3" :step=".1"/></div>
             <div class="field"><label>光斑 (px)</label><el-input-number v-model="appearance.pointSizePx" :min="1" :max="5" :precision="0"/></div>
           </div>
+          <template v-if="crtMode==='trajectory'">
+            <div class="field"><label>轨迹连接策略</label><el-select v-model="linkPolicy">
+              <el-option label="严格 · 已知采集块" value="strict"/><el-option label="自适应 · 电压变化" value="adaptive"/><el-option label="连续 · 近似连接" value="continuous"/>
+            </el-select></div>
+            <small v-if="linkPolicy!=='strict'&&!info?.trajectory_links">近似重建（可能存在未记录的硬件断点）</small>
+            <small v-if="frame?.density">绘制 {{ (frame.density.trajectory_drawn_links??0).toLocaleString() }} 段 · 近似 {{ (frame.density.trajectory_approximate_links??0).toLocaleString() }} · 跳过 {{ (frame.density.trajectory_skipped_links??0).toLocaleString() }}</small>
+            <div class="scope-switches"><label><span>抗锯齿</span><el-switch v-model="antialias" size="small"/></label><label><span>最低亮度</span><el-switch v-model="visibilityFloor" size="small"/></label></div>
+          </template>
           <div v-if="crtMode==='trajectory'" class="field"><label>荧光余辉 (s)</label><el-input-number v-model="tau" :min=".02" :max="15" :step=".05" :precision="2"/></div>
           <div class="scope-switches"><label><span>X 反向</span><el-switch v-model="appearance.invertX" size="small"/></label><label><span>Y 反向</span><el-switch v-model="appearance.invertY" size="small"/></label></div>
           <div v-if="crtMode==='trajectory'" class="scope-switches"><label><span>驻留亮度</span><el-switch v-model="dwell" size="small"/></label><label><span>光晕</span><el-switch v-model="glow" size="small"/></label></div>

@@ -202,7 +202,7 @@ struct Segment {
     uint64_t startIndex = 0;
     uint64_t count = 0;
 };
-struct Block { uint64_t start = 0; size_t frames = 0; std::uint64_t crtGeneration = 0; std::vector<float> data; bool trajectoryLinks = true; uint64_t captureEndMs = 0; };
+struct Block { uint64_t start = 0; size_t frames = 0; std::uint64_t crtGeneration = 0; std::vector<float> data; bool trajectoryLinks = true; uint64_t captureEndMs = 0; bool approximateLinks = false; };
 struct CaptureIndexEntry { uint64_t start, frames, hostEndUnixMs; };
 static_assert(sizeof(CaptureIndexEntry) == 24);
 static constexpr char kCaptureIndexMagic[8] = {'Z','W','I','D','X','0','1','\0'};

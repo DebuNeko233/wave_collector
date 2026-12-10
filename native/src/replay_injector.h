@@ -191,6 +191,7 @@ static int replayInjector(const Args& args) {
                 b = {};
                 b.start = row;
                 b.trajectoryLinks = schema.trajectoryLinks && schema.metaKeyColumn < 0;
+                b.approximateLinks = !b.trajectoryLinks && schema.trajectoryLinks;
                 blockIndex = row / blockFrames;
             }
             if (density || blockIndex % chooseEvery == 0) {
@@ -236,6 +237,7 @@ static int replayInjector(const Args& args) {
                 b.start = index + pos;
                 // zwraw-v1 lacks independent hardware trigger boundaries.
                 b.trajectoryLinks = false;
+                b.approximateLinks = true;
                 b.frames = count;
                 b.data.resize(count * files.front().h.channelCount);
                 in.seekg(static_cast<std::streamoff>(
