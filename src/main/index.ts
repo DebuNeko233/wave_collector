@@ -189,6 +189,17 @@ function playbackNames(input: string): string[] {
   } catch { /* Older sessions may not have metadata. */ }
   return fallback
 }
+function playbackCalibration(input: string): unknown {
+  try {
+    // Avoid applying a nearby sidecar to an unrelated CSV.
+    if (!statSync(input).isDirectory() && path.extname(input).toLowerCase() !== '.zwraw') return undefined
+    const dir = statSync(input).isDirectory() ? input : path.dirname(input)
+    const file = path.join(dir, 'crt_display_settings.json')
+    if (statSync(file).size > 64 * 1024) return undefined
+    const data = JSON.parse(readFileSync(file, 'utf8'))
+    return data && data.format === 'nv6200a-crt-display-v1' ? data : undefined
+  } catch { return undefined }
+}
 function openPlayback(input: string): Promise<PlaybackInfo> {
   if (recording || recorder) return Promise.reject(new Error('请先停止采集'))
   const exe = nativePath()
@@ -209,7 +220,7 @@ function openPlayback(input: string): Promise<PlaybackInfo> {
     parseLines(child, payload => {
       if (playback !== session) return
       if (payload.type === 'play_open') {
-        session.info = { ...payload, path: input, names: playbackNames(input) } as PlaybackInfo
+        session.info = { ...payload, path: input, names: playbackNames(input), calibration: playbackCalibration(input) } as PlaybackInfo
         session.rejectOpen = undefined
         resolve(session.info)
       } else if (payload.type === 'error') fail(String(payload.message || '回放错误'))

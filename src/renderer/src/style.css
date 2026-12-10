@@ -222,3 +222,5 @@ button{cursor:pointer}
 .playback-info{display:grid;grid-template-columns:auto 1fr;gap:7px 8px;font-size:12px;margin:12px 0}
 .playback-info dt{color:#8fa5bd}.playback-info dd{margin:0;text-align:right;color:#d7e8fa;overflow-wrap:anywhere}
 .playback-layout .settings-group small{color:#e5bc86;line-height:1.5}
+
+.playback-layout .group-heading{flex-wrap:wrap;gap:5px}.playback-layout .point-canvas{touch-action:none}

@@ -10,6 +10,7 @@ export interface PlaybackInfo {
   trajectory_links: boolean
   path: string
   names: string[]
+  calibration?: unknown
 }
 export interface PlaybackRequest {
   position: number
@@ -37,6 +38,10 @@ export interface PlaybackFrame {
     window_mode?: string
     window_seconds?: number
     retained_points?: number
+    in_view_points?: number
+    coverage_s?: number
+    count_limited?: boolean
+    bounds?: [number, number, number, number]
     trajectory_skipped_links?: number
   }
 }
