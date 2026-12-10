@@ -53,6 +53,7 @@ export class InjectorCRT {
   private pending: number[] = [] // paired raw X/Y, capped to 8192 incoming points
   private lastPaint = 0
   private snapshot = false
+  private trajectory = false
   private snapshotSeconds = 0
   private age = new Uint8Array(0)
   private intensity = new Uint8Array(0)
@@ -69,6 +70,7 @@ export class InjectorCRT {
     this.lastPaint = 0
     this.densityMode = false
     this.snapshot = false
+    this.trajectory = false
     this.snapshotSeconds = 0
     this.age.fill(0)
     this.lastProcessed = 0
@@ -135,7 +137,9 @@ export class InjectorCRT {
     const isSnapshot = event.encoding === 'dense_u32' ||
       event.encoding === 'sparse_u32_u32' ||
       event.encoding === 'dense_u32_age8' ||
-      event.encoding === 'sparse_u32_u32_age8'
+      event.encoding === 'sparse_u32_u32_age8' ||
+      event.encoding === 'dense_u32_energy' ||
+      event.encoding === 'sparse_u32_u32_energy'
     if (isSnapshot) {
       // Native rolling windows are complete replacements, not additive glow.
       // Decode before publishing so expired pixels cannot linger on screen.
@@ -163,12 +167,14 @@ export class InjectorCRT {
         if (hasAge) this.age[index] = bytes.charCodeAt(offset + 4)
       }
       this.snapshot = true
+      this.trajectory = event.encoding?.endsWith('_energy') === true
       this.snapshotSeconds = hasAge ? Math.max(0, event.window_seconds ?? 0) : 0
       this.lastProcessed = processed
       this.updateStats(event)
       return true
     }
     this.snapshot = false
+    this.trajectory = false
     this.decay(cfg)
     this.lastProcessed = processed
     const bytes = atob(event.data)
@@ -227,7 +233,7 @@ export class InjectorCRT {
     // Preserve new sample points queued before the very first canvas paint.
     this.lastPaint = 0
   }
-  paint(ctx: CanvasRenderingContext2D, width: number, height: number, cfg: InjectorConfig, now = performance.now()) {
+  paint(ctx: CanvasRenderingContext2D, width: number, height: number, cfg: InjectorConfig, now = performance.now(), trajectoryGlow = true) {
     if (!this.densityMode) this.fit(width, height)
     if (!this.offscreen || !this.image) return
     if (!this.snapshot) this.decay(cfg, now)
@@ -267,7 +273,8 @@ export class InjectorCRT {
     const exposure = Math.max(.01, cfg.brightness)
     for (let i = 0; i < n; ++i) {
       const count = this.grid[i]
-      const glow = this.snapshot
+      const glow = this.trajectory ? Math.min(1, Math.log1p(count / 4096) * .65 * exposure)
+        : this.snapshot
         ? (count > 0 ? Math.min(1, Math.log1p(count) * .38 * exposure) *
             ageLut[this.age[i]] : 0)
         : Math.min(1, count * exposure)
@@ -336,6 +343,12 @@ export class InjectorCRT {
       ctx.filter = 'none'
     }
     ctx.drawImage(this.offscreen, ox, oy, rasterW, rasterH)
+    if (this.trajectory && trajectoryGlow && !light) {
+      ctx.globalCompositeOperation = 'screen'
+      ctx.globalAlpha = .25
+      ctx.filter = 'blur(1.6px)'
+      ctx.drawImage(this.offscreen, ox, oy, rasterW, rasterH)
+    }
     ctx.restore()
   }
 }

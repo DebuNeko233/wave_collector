@@ -27,6 +27,8 @@ struct CrtConfig {
     std::string window = "legacy";
     std::uint32_t pointLimit = 100000;
     double windowSeconds = 2.5;
+    bool trajectory = false, dwell = true;
+    double trajectoryTau = 0.2;
     std::uint64_t clearToken = 0;
     std::uint64_t requestId = 0;
 };
@@ -63,6 +65,14 @@ static CrtConfig crtConfiguration(const Args& a) {
     c.window = a.get("--crt-window", "legacy");
     if (c.window != "legacy" && c.window != "count" && c.window != "time" && c.window != "phosphor")
         throw std::runtime_error("Invalid point cloud window");
+    const auto render = a.get("--crt-render", "points");
+    if (render != "points" && render != "trajectory")
+        throw std::runtime_error("Invalid CRT render mode");
+    c.trajectory = render == "trajectory";
+    if (c.trajectory && c.window == "legacy")
+        throw std::runtime_error("CRT trajectory requires a retained window");
+    c.trajectoryTau = crtNumber(a, "--crt-tau", .2, .02, 15);
+    c.dwell = a.integer("--crt-dwell", 1, 0, 1) != 0;
     c.pointLimit = static_cast<std::uint32_t>(a.integer("--crt-points", 100000, 1000, 1000000));
     c.windowSeconds = crtNumber(a, "--crt-seconds", 2.5, 0.001, 60);
     c.clearToken = static_cast<std::uint64_t>(a.integer("--crt-clear", 0, 0, 2147483647));
@@ -113,7 +123,7 @@ class CrtDensity {
     // towards N even if it lies outside the chosen display coordinate range.
     // The native engine keeps raw X/Y so display calibration can be changed
     // without pretending older points belonged to the new coordinate mapping.
-    struct Point { std::uint64_t sample; float x, y; std::uint32_t pixel; };
+    struct Point { std::uint64_t sample; float x, y; std::uint32_t pixel; bool linked; };
     static constexpr std::uint32_t Outside = UINT32_MAX;
     static constexpr std::size_t MaxPoints = 1000000;
     std::vector<Point> ring_;
@@ -156,12 +166,12 @@ class CrtDensity {
             evict();
         }
     }
-    void retain(float x, float y, std::uint64_t sample, std::uint32_t pos) {
+    void retain(float x, float y, std::uint64_t sample, std::uint32_t pos, bool linked) {
         if (size_ >= c_.pointLimit) {
             lastCountEviction_ = oldest().sample;
             evict();
         }
-        ring_[(head_ + size_) % MaxPoints] = {sample, x, y, pos};
+        ring_[(head_ + size_) % MaxPoints] = {sample, x, y, pos, linked};
         ++size_;
         if (pos != Outside) {
             ++counts_[pos];
@@ -258,7 +268,10 @@ public:
             if (rolling()) {
                 const auto pos = pixel(x, y);
                 if (pos == Outside) ++outside_;
-                retain(x, y, latestSample_, pos);
+                // Only successive visible samples in THIS acquisition block may be connected.
+                const bool linked = b.trajectoryLinks && i > 0 && size_ &&
+                    ring_[(head_ + size_ - 1) % MaxPoints].sample + 1 == latestSample_;
+                retain(x, y, latestSample_, pos, linked);
                 continue;
             }
             const double u = c_.width / 2.0 +
@@ -279,22 +292,72 @@ public:
         // Expire using the latest captured frame, including TTL blanked frames.
         expire(latestSample_);
     }
+    // Q12 energy per retained sample; interpolation is display-only.
+    std::vector<std::uint32_t> trajectoryEnergy(std::uint64_t& skipped) const {
+        std::vector<std::uint32_t> energy(counts_.size(), 0);
+        constexpr std::uint32_t unit = 4096;
+        constexpr int maxSteps = 32;
+        std::size_t budget = 2000000;
+        constexpr std::size_t lutSize = 2048;
+        std::array<std::uint32_t, lutSize + 1> lut{};
+        for (std::size_t i = 0; i <= lutSize; ++i)
+            lut[i] = static_cast<std::uint32_t>(std::lround(unit * std::exp(-8.0 * i / lutSize)));
+        const double ageScale = lutSize / (8.0 * c_.trajectoryTau * rate_);
+        const auto deposit = [&](std::uint32_t pixel, std::uint32_t value) {
+            energy[pixel] = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+                UINT32_MAX, std::uint64_t(energy[pixel]) + value));
+        };
+        // Newest first; reserve bounded interpolation work for recent light.
+        for (std::size_t i = size_; i > 0; --i) {
+            const auto& p = ring_[(head_ + i - 1) % MaxPoints];
+            if (p.pixel == Outside) continue;
+            const double age = double(latestSample_ - p.sample) * ageScale;
+            if (age >= lutSize) continue;
+            const auto weight = lut[static_cast<std::size_t>(age)];
+            if (i > 1 && p.linked) {
+                const auto& prev = ring_[(head_ + i - 2) % MaxPoints];
+                if (prev.pixel != Outside && prev.sample + 1 == p.sample) {
+                    const int x0 = int(prev.pixel % c_.width), y0 = int(prev.pixel / c_.width);
+                    const int x1 = int(p.pixel % c_.width), y1 = int(p.pixel / c_.width);
+                    const int steps = std::max(std::abs(x1 - x0), std::abs(y1 - y0));
+                    if (steps > 0 && steps <= maxSteps && budget >= static_cast<std::size_t>(steps)) {
+                        budget -= steps;
+                        for (int k = 1; k <= steps; ++k) {
+                            const int x = x0 + static_cast<int>(std::lround(double(x1 - x0) * k / steps));
+                            const int y = y0 + static_cast<int>(std::lround(double(y1 - y0) * k / steps));
+                            const auto amount = c_.dwell ? weight / steps + (k <= int(weight % steps) ? 1U : 0U) : weight;
+                            deposit(static_cast<std::uint32_t>(y * c_.width + x), amount);
+                        }
+                        continue;
+                    }
+                    if (steps > 0) ++skipped;
+                }
+            }
+            deposit(p.pixel, weight);
+        }
+        return energy;
+    }
     std::string windowPacket(bool final, std::uint64_t generation) {
         std::size_t occupied = 0;
         std::uint64_t inView = 0;
         std::uint32_t peak = 0;
         for (auto count : counts_) if (count) { ++occupied; inView += count; peak = std::max(peak, count); }
-        const bool phosphor = c_.window == "phosphor";
+        std::uint64_t skipped = 0;
+        const auto energy = c_.trajectory ? trajectoryEnergy(skipped) : std::vector<std::uint32_t>{};
+        const auto& raster = c_.trajectory ? energy : counts_;
+        const bool phosphor = !c_.trajectory && c_.window == "phosphor";
         const std::size_t cell = phosphor ? 5 : 4;
-        const bool dense = occupied * (4 + cell) > counts_.size() * cell;
+        const std::size_t rasterOccupied = c_.trajectory ?
+            static_cast<std::size_t>(std::count_if(raster.begin(), raster.end(), [](auto v){return v != 0;})) : occupied;
+        const bool dense = rasterOccupied * (4 + cell) > raster.size() * cell;
         std::vector<std::uint8_t> bytes;
-        bytes.reserve(dense ? counts_.size() * cell : occupied * (4 + cell));
+        bytes.reserve(dense ? raster.size() * cell : rasterOccupied * (4 + cell));
         const auto put32 = [&](std::uint32_t v) {
             for (int shift = 0; shift < 32; shift += 8)
                 bytes.push_back(static_cast<std::uint8_t>(v >> shift));
         };
-        for (std::size_t i = 0; i < counts_.size(); ++i) {
-            const auto count = counts_[i];
+        for (std::size_t i = 0; i < raster.size(); ++i) {
+            const auto count = raster[i];
             if (!dense && !count) continue;
             if (!dense) put32(static_cast<std::uint32_t>(i));
             put32(count);
@@ -327,8 +390,10 @@ public:
         o << "{\"type\":\"crt_density\",\"generation\":" << generation
           << ",\"request_id\":" << c_.requestId
           << ",\"width\":" << c_.width << ",\"height\":" << c_.height
-          << ",\"encoding\":\"" << (dense ? (phosphor ? "dense_u32_age8" : "dense_u32") :
-                  (phosphor ? "sparse_u32_u32_age8" : "sparse_u32_u32")) << "\""
+          << ",\"encoding\":\"" << (c_.trajectory ? (dense ? "dense_u32_energy" : "sparse_u32_u32_energy") :
+                  (dense ? (phosphor ? "dense_u32_age8" : "dense_u32") :
+                  (phosphor ? "sparse_u32_u32_age8" : "sparse_u32_u32"))) << "\""
+          << ",\"trajectory_skipped_links\":" << skipped
           << ",\"data_base64\":\"" << crtBase64(bytes) << "\""
           << ",\"window_mode\":\"" << c_.window << "\""
           << ",\"window_seconds\":" << c_.windowSeconds

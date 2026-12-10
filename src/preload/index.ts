@@ -42,11 +42,12 @@ export type AcqEvent = {
   disk_free_bytes?: number
   width?: number
   height?: number
-  encoding?: 'dense_u16' | 'sparse_u32_u16' | 'dense_u32' | 'sparse_u32_u32' | 'dense_u32_age8' | 'sparse_u32_u32_age8'
+  encoding?: 'dense_u16' | 'sparse_u32_u16' | 'dense_u32' | 'sparse_u32_u32' | 'dense_u32_age8' | 'sparse_u32_u32_age8' | 'dense_u32_energy' | 'sparse_u32_u32_energy'
   request_id?: number
   transport_id?: number
   window_mode?: PointWindowMode
   window_seconds?: number
+  trajectory_skipped_links?: number
   retained_points?: number
   in_view_points?: number
   occupied_pixels?: number

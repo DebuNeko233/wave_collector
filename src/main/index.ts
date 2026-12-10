@@ -50,6 +50,8 @@ function crtFlags(cfg: CrtRunConfig): string[] {
   const mode = cfg.windowMode ?? 'legacy'
   if (!['legacy','count','time','phosphor'].includes(mode))
     throw new Error('无效的点云保留方式')
+  const render = cfg.renderMode ?? 'points'
+  if (!['points','trajectory'].includes(render)) throw new Error('无效的轨迹渲染方式')
   return ['--crt-enabled', '1',
     '--crt-x', String(numeric(cfg.xChannel, 0, 3, 'CRT X')),
     '--crt-y', String(numeric(cfg.yChannel, 0, 3, 'CRT Y')),
@@ -66,6 +68,9 @@ function crtFlags(cfg: CrtRunConfig): string[] {
     '--crt-invert-y', cfg.invertY ? '1' : '0',
     '--crt-gate', gate,
     '--crt-window', mode,
+    '--crt-render', render,
+    '--crt-tau', finite(cfg.trajectoryTauSeconds ?? .2, .02, 15, '轨迹余辉'),
+    '--crt-dwell', cfg.trajectoryDwell === false ? '0' : '1',
     '--crt-points', String(numeric(cfg.pointLimit ?? 100000, 1000, 1000000, '点数上限')),
     '--crt-seconds', finite(cfg.windowSeconds ?? 2.5, .001, 60, '保留时间'),
     '--crt-clear', String(numeric(cfg.clearToken ?? 0, 0, 2147483647, '清屏序号')),

@@ -14,6 +14,7 @@ struct CsvReplayLayout {
     double sampleRateHz = 0;
     double unitScale = 1;
     std::uint64_t count = 0;
+    bool trajectoryLinks = true;
 };
 static std::vector<std::string> csvCells(const std::string& line) {
     std::vector<std::string> cells;
@@ -69,6 +70,7 @@ static CsvReplayLayout describeCsv(const fs::path& path) {
         throw std::runtime_error("CRT CSV needs time/index and at least two X/Y channels");
     double previousIndex = -std::numeric_limits<double>::infinity();
     double firstTime = 0, secondTime = 0;
+    double interval = 0;
     bool haveFirstTime = false, haveSecondTime = false;
     std::string line;
     while (std::getline(in, line)) {
@@ -91,6 +93,14 @@ static CsvReplayLayout describeCsv(const fs::path& path) {
         if (column >= static_cast<int>(cells.size()) || cells[column].empty()) continue;
         const double index = parseReplayNumber(cells[column], "timestamp/sample_index");
         if (index <= previousIndex) throw std::runtime_error("CRT CSV timestamps/sample indices are not strictly increasing");
+        if (std::isfinite(previousIndex)) {
+            const double delta = index - previousIndex;
+            if (schema.timeColumn >= 0) {
+                if (interval == 0) interval = delta;
+                else if (std::abs(delta - interval) > std::max(1e-12, interval * .05))
+                    schema.trajectoryLinks = false;
+            } else if (delta != 1) schema.trajectoryLinks = false;
+        }
         previousIndex = index;
         for (int c : schema.column) {
             if (c >= static_cast<int>(cells.size())) throw std::runtime_error("Truncated CRT CSV row");
@@ -180,6 +190,7 @@ static int replayInjector(const Args& args) {
             if (row % blockFrames == 0) {
                 b = {};
                 b.start = row;
+                b.trajectoryLinks = schema.trajectoryLinks && schema.metaKeyColumn < 0;
                 blockIndex = row / blockFrames;
             }
             if (density || blockIndex % chooseEvery == 0) {
@@ -223,6 +234,8 @@ static int replayInjector(const Args& args) {
             if (density || blockIndex % chooseEvery == 0) {
                 Block b;
                 b.start = index + pos;
+                // zwraw-v1 lacks independent hardware trigger boundaries.
+                b.trajectoryLinks = false;
                 b.frames = count;
                 b.data.resize(count * files.front().h.channelCount);
                 in.seekg(static_cast<std::streamoff>(

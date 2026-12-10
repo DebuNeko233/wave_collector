@@ -202,7 +202,7 @@ struct Segment {
     uint64_t startIndex = 0;
     uint64_t count = 0;
 };
-struct Block { uint64_t start = 0; size_t frames = 0; std::uint64_t crtGeneration = 0; std::vector<float> data; };
+struct Block { uint64_t start = 0; size_t frames = 0; std::uint64_t crtGeneration = 0; std::vector<float> data; bool trajectoryLinks = true; };
 class BlockQueue {
     std::mutex mu_; std::condition_variable hasItems_, hasRoom_;
     std::vector<Block> queue_;

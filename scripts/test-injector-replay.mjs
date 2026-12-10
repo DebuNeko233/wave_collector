@@ -159,6 +159,28 @@ try {
   decodeWindow(stressFinal)
   console.log('PASS: exact rolling count/time/age snapshots, TTL gating, two-channel XY, uint32 counts, million-point live window')
 
+  // CRT energy is separate from ADC hit counts. Connect only adjacent visible samples.
+  const trajectoryFile = join(tmp, 'trajectory.csv')
+  writeFileSync(trajectoryFile, ['timestamp_s,X_V,Y_V,TTL',
+    '0,0,0,5','0.001,0.1,0,5','0.002,0.15,0,0',
+    '0.003,0.2,0,5','0.004,0.3,0,5','0.005,1,0,5'].join('\n')+'\n')
+  const trajectory = run(['--mode','replay-injector','--input',trajectoryFile,
+    '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-ttl','2','--crt-gate','high','--crt-threshold','2.5',
+    '--crt-window','count','--crt-render','trajectory','--crt-tau','0.2','--crt-px-x','100','--crt-px-y','100'])
+  const tr = trajectory.filter(e=>e.type==='crt_density').at(-1)
+  assert.equal(tr.retained_points,5)
+  assert.equal(tr.in_view_points,5)
+  assert.equal(tr.trajectory_skipped_links,1)
+  assert.equal(tr.encoding,'sparse_u32_u32_energy')
+  const energy = Buffer.from(tr.data_base64,'base64')
+  const lit = new Set()
+  for(let i=0;i<energy.length;i+=8) if(energy.readUInt32LE(i+4)) lit.add(energy.readUInt32LE(i))
+  const at = x => 250*800+x
+  assert.ok(lit.has(at(405)), 'adjacent visible samples form a short trajectory')
+  assert.ok(!lit.has(at(415)), 'TTLB hidden sample must break trajectory')
+  assert.ok(lit.has(at(425)), 'next visible run is rendered')
+  assert.ok(!lit.has(at(460)), 'long jump must not invent a line')
+  console.log('PASS: CRT trajectory energy, TTL breaks, bounded interpolation')
   const missingFile = join(tmp, 'no_ttl.csv')
   writeFileSync(missingFile, 'timestamp_s,X_V,Y_V\n0.000,1,1\n0.001,2,2\n')
   const missing = run(['--mode','replay-injector','--input',missingFile])

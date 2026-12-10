@@ -26,6 +26,10 @@ export interface PointWindowConfig {
   windowMode: PointWindowMode
   pointLimit: number
   windowSeconds: number
+  renderMode?: 'points' | 'trajectory'
+  trajectoryTauSeconds?: number
+  trajectoryDwell?: boolean
+  trajectoryGlow?: boolean
 }
 export type CrtRunConfig = InjectorConfig & Partial<PointWindowConfig> & {
   rasterWidth?: number
