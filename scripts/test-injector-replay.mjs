@@ -202,7 +202,7 @@ try {
   const z=energyMap(zoomed)
   assert.equal(zoomed.trajectory_drawn_links,3)
   assert.equal(zoomed.trajectory_bridged_links,1)
-  assert.ok(z.get(at(417))>500,'35px valid segment must remain visible after zoom')
+  assert.ok((z.get(at(417))??0)+(z.get(at(417)-800)??0)>500,'35px valid segment must remain visible after zoom')
   assert.ok(z.has(at(450)),'connect successive visible endpoints across TTL blanking')
   assert.ok(!z.has(at(600)),'reject anomalous voltage jump')
   // Legacy .zwraw has no trigger boundary index. Strict stays points, adaptive
@@ -267,6 +267,35 @@ try {
   assert.ok(!gateEnergy.has(at(430)),'unknown TTL must still break trajectory')
   assert.ok(gateEnergy.has(at(450)))
   console.log('PASS: low-active blanking continuation, unknown TTL and block boundary breaks')
+  // Fractional X/Y endpoint geometry must survive rasterization. A line at
+  // y=250.25 crosses the centers of rows 249 and 250 with 25%/75% coverage.
+  const subpixelFile=join(tmp,'subpixel_line.csv')
+  writeFileSync(subpixelFile,'timestamp_s,X_V,Y_V\n0,0.0025,-0.0025\n0.001,0.2025,-0.0025\n')
+  const subArgs=['--mode','replay-injector','--input',subpixelFile,'--crt-enabled','1','--crt-x','0','--crt-y','1',
+    '--crt-gate','raw','--crt-window','count','--crt-render','trajectory','--crt-link','continuous',
+    '--crt-px-x','100','--crt-px-y','100','--crt-aa','1']
+  const subFrame=run(subArgs).filter(e=>e.type==='crt_density').at(-1)
+  const sub=energyMap(subFrame)
+  const lower=sub.get(at(410))??0, upper=sub.get(at(410)-800)??0
+  assert.ok(lower>0&&upper>0)
+  assert.ok(Math.abs(lower/(lower+upper)-.75)<.005,'preserve fractional Y rather than quantizing it')
+  assert.equal(subFrame.retained_points,2)
+  const clippedFile=join(tmp,'clipped_line.csv')
+  writeFileSync(clippedFile,'timestamp_s,X_V,Y_V\n0,-5,-0.0025\n0.001,5,-0.0025\n')
+  const clipArgs=[...subArgs];clipArgs[clipArgs.indexOf(subpixelFile)]=clippedFile
+  const clipFrame=run(clipArgs).filter(e=>e.type==='crt_density').at(-1)
+  const clipped=energyMap(clipFrame)
+  assert.equal(clipFrame.in_view_points,0,'clipped interpolation is not a measured hit')
+  assert.equal(clipFrame.retained_points,2)
+  assert.equal(clipFrame.trajectory_drawn_links,1)
+  assert.ok(clipped.has(at(0))&&clipped.has(at(799))&&clipped.has(at(400)))
+  assert.ok(!clipped.has(at(400)+800),'no fake extra row')
+  // Point mode remains an exact measurement histogram, with no subpixel synthesis.
+  const pointArgs=[...subArgs];pointArgs[pointArgs.indexOf('trajectory')]='points'
+  const pointFrame=run(pointArgs).filter(e=>e.type==='crt_density').at(-1)
+  assert.equal(decodeWindow(pointFrame).size,2)
+  assert.equal(pointFrame.in_view_points,2)
+  console.log('PASS: subpixel coverage, viewport clipping and unchanged raw point histogram')
 
   // Persistent playback protocol: two seeks in one native process.
   const playback = spawnSync(bin,['--mode','playback','--input',csvPath],{

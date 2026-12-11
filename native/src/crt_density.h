@@ -144,9 +144,15 @@ class CrtDensity {
     bool haveBounds_ = false;
     bool rolling() const { return c_.window != "legacy"; }
     const Point& oldest() const { return ring_[head_]; }
+    struct ScreenPoint { double x, y; };
+    ScreenPoint project(float x, float y) const {
+        return {
+            c_.width / 2.0 + (c_.invertX ? -1.0 : 1.0) * (double(x) - c_.centerX) * c_.pxX,
+            c_.height / 2.0 - (c_.invertY ? -1.0 : 1.0) * (double(y) - c_.centerY) * c_.pxY
+        };
+    }
     std::uint32_t pixel(float x, float y) const {
-        const double u = c_.width / 2.0 + (c_.invertX ? -1.0 : 1.0) * (double(x) - c_.centerX) * c_.pxX;
-        const double v = c_.height / 2.0 - (c_.invertY ? -1.0 : 1.0) * (double(y) - c_.centerY) * c_.pxY;
+        const auto [u, v] = project(x, y);
         if (!std::isfinite(u) || !std::isfinite(v) ||
             u < 0 || u >= c_.width || v < 0 || v >= c_.height) return Outside;
         return static_cast<std::uint32_t>(v) * c_.width + static_cast<std::uint32_t>(u);
@@ -346,10 +352,44 @@ public:
         std::nth_element(steps.begin(), mid, steps.end());
         return std::max(1e-8, 6.0 * *mid);
     }
+    // Liang-Barsky clipping in continuous raster coordinates. Never clamp
+    // each endpoint independently: that would invent a different line.
+    bool clipTrajectory(ScreenPoint& a, ScreenPoint& b) const {
+        const double dx = b.x - a.x, dy = b.y - a.y;
+        double first = 0, last = 1;
+        const auto edge = [&](double p, double q) {
+            if (p == 0) return q >= 0;
+            const double t = q / p;
+            if (p < 0) first = std::max(first, t);
+            else last = std::min(last, t);
+            return first <= last;
+        };
+        if (!edge(-dx, a.x) || !edge(dx, c_.width - a.x) ||
+            !edge(-dy, a.y) || !edge(dy, c_.height - a.y)) return false;
+        const auto origin = a;
+        a = {std::clamp(origin.x + first * dx, 0.0, double(c_.width)),
+             std::clamp(origin.y + first * dy, 0.0, double(c_.height))};
+        b = {std::clamp(origin.x + last * dx, 0.0, double(c_.width)),
+             std::clamp(origin.y + last * dy, 0.0, double(c_.height))};
+        return true;
+    }
+    // Integral of the unit triangular pixel reconstruction kernel. Integrating
+    // over each major-axis pixel avoids staircase endpoints and uneven DDA hits.
+    static double tentIntegral(double t) {
+        if (t <= -1) return 0;
+        if (t < 0) return .5 * (t + 1) * (t + 1);
+        if (t < 1) return 1 - .5 * (1 - t) * (1 - t);
+        return 1;
+    }
+    static double tentAverage(double a, double b, double center) {
+        if (std::abs(b-a) < 1e-7)
+            return std::max(0.0, 1 - std::abs((a+b)*.5-center));
+        return std::clamp((tentIntegral(b-center)-tentIntegral(a-center))/(b-a), 0.0, 1.0);
+    }
     std::vector<std::uint32_t> trajectoryEnergy(TrajectoryStats& stats) const {
         std::vector<std::uint32_t> energy(counts_.size(), 0);
         constexpr std::uint32_t unit = 4096;
-        constexpr int strictMaxSteps = 32;
+        constexpr double strictMaxSteps = 32;
         std::size_t budget = 2000000;
         constexpr std::size_t lutSize = 2048;
         std::array<std::uint32_t, lutSize + 1> lut{};
@@ -363,57 +403,100 @@ public:
             e = static_cast<std::uint32_t>(std::min<std::uint64_t>(
                 UINT32_MAX, std::uint64_t(e) + value));
         };
+        const auto spot = [&](ScreenPoint q, std::uint32_t weight) {
+            if (!c_.antialias) {
+                deposit(int(std::floor(q.x)), int(std::floor(q.y)), weight);
+                return;
+            }
+            // Pixel centers are (i+0.5,j+0.5), consistent with point histogram
+            // cell edges and the centered grid. Stationary points also preserve
+            // their fractional position, instead of snapping to one pixel.
+            const double x = q.x - .5, y = q.y - .5;
+            const int ix = int(std::floor(x)), iy = int(std::floor(y));
+            const double fx = x-ix, fy = y-iy;
+            for (int j=0;j<=1;++j) for (int k=0;k<=1;++k) {
+                const double w = (k ? fx : 1-fx) * (j ? fy : 1-fy);
+                deposit(ix+k,iy+j,static_cast<std::uint32_t>(std::lround(weight*w)));
+            }
+        };
         for (std::size_t i = size_; i > 0; --i) {
             const auto& p = ring_[(head_ + i - 1) % MaxPoints];
-            if (p.pixel == Outside) continue;
             const double age = double(latestSample_ - p.sample) * ageScale;
             if (age >= lutSize) continue;
             const auto weight = lut[static_cast<std::size_t>(age)];
-            const int x1 = int(p.pixel % c_.width), y1 = int(p.pixel / c_.width);
+            const auto q = project(p.x,p.y);
             if (i > 1 && p.link) {
                 const auto& prev = ring_[(head_ + i - 2) % MaxPoints];
                 const bool blankGap = (p.link & 4) != 0;
                 const auto provenance = p.link & 3;
-                if (prev.pixel != Outside && provenance && p.sample > prev.sample &&
+                if (provenance && p.sample > prev.sample &&
                     (p.sample - prev.sample == 1 || blankGap)) {
-                    const int x0 = int(prev.pixel % c_.width), y0 = int(prev.pixel / c_.width);
-                    const int dx = x1-x0, dy = y1-y0;
-                    const int steps = std::max(std::abs(dx), std::abs(dy));
+                    auto a = project(prev.x,prev.y), b = q;
+                    const double dx = b.x-a.x, dy = b.y-a.y;
+                    const bool horizontal = std::abs(dx) >= std::abs(dy);
+                    const double fullLength = std::max(std::abs(dx),std::abs(dy));
                     const bool allowed = c_.linkPolicy == "strict" ?
-                        (provenance == 1 && (blankGap || steps <= strictMaxSteps)) :
+                        (provenance == 1 && (blankGap || fullLength <= strictMaxSteps)) :
                         (c_.linkPolicy == "continuous" || blankGap ||
                          voltageStep(prev,p) <= stats.voltageLimit);
-                    const size_t work = static_cast<size_t>(steps) * (c_.antialias ? 2 : 1);
-                    if (steps > 0 && allowed && budget >= work) {
-                        budget -= work;
-                        ++stats.drawn;
-                        if (blankGap) ++stats.bridged;
-                        if (provenance == 2 || blankGap) ++stats.approximate;
-                        // Optical visibility compensation, not measured dwell.
-                        const auto minEnergy = c_.visibilityFloor ? (weight * 20U / 100U) : 0U;
-                        for (int k = 1; k <= steps; ++k) {
-                            const auto physical = c_.dwell ? weight / steps + (k <= int(weight % steps) ? 1U : 0U) : weight;
-                            const auto amount = std::max(physical, minEnergy);
-                            const double x = x0 + double(dx) * k / steps;
-                            const double y = y0 + double(dy) * k / steps;
-                            if (!c_.antialias) {
-                                deposit(int(std::lround(x)), int(std::lround(y)), amount);
-                            } else if (std::abs(dx) >= std::abs(dy)) {
-                                const int xx = int(std::lround(x)), yy = int(std::floor(y));
-                                const auto secondary = static_cast<uint32_t>(std::lround(amount * (y-yy)));
-                                deposit(xx, yy, amount-secondary); deposit(xx, yy+1, secondary);
-                            } else {
-                                const int xx = int(std::floor(x)), yy = int(std::lround(y));
-                                const auto secondary = static_cast<uint32_t>(std::lround(amount * (x-xx)));
-                                deposit(xx, yy, amount-secondary); deposit(xx+1, yy, secondary);
+                    if (fullLength > 1e-9 && allowed &&
+                        ((p.pixel != Outside && prev.pixel != Outside) || clipTrajectory(a,b))) {
+                        double majorA = horizontal ? a.x : a.y, majorB = horizontal ? b.x : b.y;
+                        double minorA = horizontal ? a.y : a.x, minorB = horizontal ? b.y : b.x;
+                        if (majorA > majorB) {
+                            std::swap(majorA,majorB);
+                            std::swap(minorA,minorB);
+                        }
+                        const int limit = horizontal ? c_.width : c_.height;
+                        const double length = majorB-majorA;
+                        if (length > 1e-9) {
+                            const int first = std::max(0,int(std::floor(majorA)));
+                            const int last = std::min(limit-1,int(std::ceil(majorB))-1);
+                            const size_t columns = last >= first ? size_t(last-first+1) : 0;
+                            // A unit major-axis interval touches at most four
+                            // minor pixels; charge the worst case to stay bounded.
+                            const size_t work = columns * (c_.antialias ? 4 : 1);
+                            if (columns && budget >= work) {
+                                budget -= work;
+                                ++stats.drawn;
+                                if (blankGap) ++stats.bridged;
+                                if (provenance == 2 || blankGap) ++stats.approximate;
+                                const double slope = (minorB-minorA)/length;
+                                for (int k=first;k<=last;++k) {
+                                    const double lo=std::max(majorA,double(k));
+                                    const double hi=std::min(majorB,double(k+1));
+                                    const double coverage=hi-lo;
+                                    if (coverage <= 0) continue;
+                                    const double v0=minorA+(lo-majorA)*slope;
+                                    const double v1=minorA+(hi-majorA)*slope;
+                                    const double physical=weight*coverage/(c_.dwell?fullLength:std::min(1.0,fullLength));
+                                    // Visibility compensation is optical only.
+                                    const double amount=std::max(physical,c_.visibilityFloor?weight*.2*coverage:0.0);
+                                    const auto write = [&](int minor,double value) {
+                                        const auto n=static_cast<std::uint32_t>(std::lround(std::max(0.0,value)));
+                                        if(horizontal) deposit(k,minor,n); else deposit(minor,k,n);
+                                    };
+                                    if (!c_.antialias) {
+                                        write(int(std::floor((v0+v1)*.5)),amount);
+                                    } else {
+                                        // Integrate exact fractional coverage across
+                                        // each neighbor, rather than rounding the
+                                        // original endpoints or intermediate samples.
+                                        const int low=int(std::floor(std::min(v0,v1)-.5));
+                                        const int high=int(std::ceil(std::max(v0,v1)-.5));
+                                        for(int j=low;j<=high;++j)
+                                            write(j,amount*tentAverage(v0,v1,j+.5));
+                                    }
+                                }
+                                continue;
                             }
                         }
-                        continue;
                     }
-                    if (steps > 0) ++stats.skipped;
+                    if (fullLength > 1e-9 && (p.pixel != Outside || prev.pixel != Outside))
+                        ++stats.skipped;
                 }
             }
-            deposit(x1,y1,weight);
+            if (p.pixel != Outside) spot(q,weight);
         }
         return energy;
     }

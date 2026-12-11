@@ -332,6 +332,7 @@ export class InjectorCRT {
     const oy = (height - rasterH) / 2
     ctx.save()
     ctx.imageSmoothingEnabled = this.trajectory && trajectoryAntialias
+    if (ctx.imageSmoothingEnabled) ctx.imageSmoothingQuality = 'high'
     ctx.fillStyle = light ? '#ffffff' : '#070d0f'
     ctx.fillRect(0, 0, width, height)
     if (!this.snapshot && cfg.pointSizePx > 1) {
