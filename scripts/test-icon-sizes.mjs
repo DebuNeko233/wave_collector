@@ -9,10 +9,11 @@ const css = readFileSync(resolve(root, 'src/renderer/src/style.css'), 'utf8')
 // Icon components render an SVG sized in em, not a component supporting :size.
 // All free-standing SVG components must be inside a sized ElIcon wrapper.
 const wrappers = [...vue.matchAll(/<el-icon\b([^>]*)>([\s\S]*?)<\/el-icon>/g)]
-assert.equal(wrappers.length, 5, 'Expected brand, 3 nav icons and event icon')
+assert.equal(wrappers.length, 6, 'Expected brand, 4 nav icons and event icon')
 const required = new Map([
   ['DataLine', { px: 24, klass: 'brand-icon' }],
   ['Monitor', { px: 20, klass: 'rail-icon' }],
+  ['VideoPlay', { px: 20, klass: 'rail-icon' }],
   ['Scissor', { px: 20, klass: 'rail-icon' }],
   ['Setting', { px: 20, klass: 'rail-icon' }]
 ])
@@ -69,3 +70,13 @@ assert.doesNotMatch(vue, /有效预览|crtCounts\.hidden|crtCounts\.visible/,
   'Do not show cumulative TTL statistics in the point-cloud footer')
 assert.ok(vue.includes('activeWindow.pointLimit'))
 assert.ok(vue.includes('activeWindow.windowSeconds'))
+
+const replay = readFileSync(resolve(root,'src/renderer/src/views/ReplayView.vue'),'utf8')
+for(const control of ['@wheel="wheel"','@pointerdown="dragStart"','timeSettings.voltsPerDiv[timeSettings.adjustChannel]','v-model="retention"','读取录制标定','wave-collector-replay-display-v1','const xyProfile=reactive(replayProfile())'])
+  assert.ok(replay.includes(control),'Missing replay display control: '+control)
+
+for(const role of ['xChannel','yChannel','ttlChannel']){
+  assert.ok(replay.includes("selectChannel('"+role+"',v)"),'Missing selectable replay channel: '+role)
+}
+assert.ok(replay.includes('@click="swapXY"'))
+assert.doesNotMatch(replay,/:disabled="ch===appearance\.(?:xChannel|yChannel|ttlChannel)/)

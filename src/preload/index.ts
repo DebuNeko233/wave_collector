@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { CrtRunConfig, PointWindowMode } from '../shared/injectorConfig'
+import type { PlaybackInfo, PlaybackRequest, PlaybackFrame } from '../shared/playback'
 
 export type Source = 'mock' | 'hantek'
 export type Unit = 'V' | 'mV'
@@ -42,11 +43,16 @@ export type AcqEvent = {
   disk_free_bytes?: number
   width?: number
   height?: number
-  encoding?: 'dense_u16' | 'sparse_u32_u16' | 'dense_u32' | 'sparse_u32_u32' | 'dense_u32_age8' | 'sparse_u32_u32_age8'
+  encoding?: 'dense_u16' | 'sparse_u32_u16' | 'dense_u32' | 'sparse_u32_u32' | 'dense_u32_age8' | 'sparse_u32_u32_age8' | 'dense_u32_energy' | 'sparse_u32_u32_energy'
   request_id?: number
   transport_id?: number
   window_mode?: PointWindowMode
   window_seconds?: number
+  trajectory_skipped_links?: number
+  trajectory_drawn_links?: number
+  trajectory_approximate_links?: number
+  trajectory_bridged_links?: number
+  trajectory_voltage_limit?: number
   retained_points?: number
   in_view_points?: number
   occupied_pixels?: number
@@ -100,6 +106,9 @@ const api = {
   replay: (cfg: { input: string, ttlChannel: number, ttlDelaySamples: number,
     injector?: CrtRunConfig }): Promise<{ complete: boolean }> =>
     ipcRenderer.invoke('acq:replay', cfg),
+  openPlayback: (input: string): Promise<PlaybackInfo> => ipcRenderer.invoke('playback:open', input),
+  playbackFrame: (cfg: PlaybackRequest): Promise<PlaybackFrame> => ipcRenderer.invoke('playback:frame', cfg),
+  closePlayback: (): Promise<boolean> => ipcRenderer.invoke('playback:close'),
   onEvent: (callback: (event: AcqEvent) => void): (() => void) => {
     const listener = (_: Electron.IpcRendererEvent, event: AcqEvent) => {
       try { callback(event) }

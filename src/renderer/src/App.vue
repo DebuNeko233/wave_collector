@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import ReplayView from './views/ReplayView.vue'
 import {
   Monitor, Scissor, DataLine, FolderOpened, VideoPlay, VideoPause,
   Download, ArrowDown, ArrowUp, Setting, Aim, Delete
@@ -34,7 +35,7 @@ const splitter = reactive<ExportConfig>({
   input: '', output: '', mask: 3, start: 0, count: 0, pointsPerFile: 100000, unit: 'mV'
 })
 
-const page = ref<'capture' | 'splitter' | 'settings'>('capture')
+const page = ref<'capture' | 'replay' | 'splitter' | 'settings'>('capture')
 const scopeMode = ref<'overlay' | 'stack' | 'xy' | 'injector'>('overlay')
 const injector = reactive<InjectorConfig>({ ...injectorDefaults })
 const xyAppearance = reactive<InjectorConfig>({
@@ -42,8 +43,8 @@ const xyAppearance = reactive<InjectorConfig>({
   centerXV: 0, centerYV: 0, pixelsPerVX: 160, pixelsPerVY: 160,
   brightness: 1.2, pointSizePx: 1, background: 'dark'
 })
-const xyWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 20000, windowSeconds: 2.5 })
-const injectorWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 100000, windowSeconds: 2.5 })
+const xyWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 20000, windowSeconds: 2.5, renderMode: 'points', trajectoryTauSeconds: .2, trajectoryDwell: true, trajectoryGlow: true, trajectoryLinkPolicy: 'adaptive', trajectoryAntialias: true, trajectoryVisibilityFloor: true })
+const injectorWindow = reactive<PointWindowConfig>({ windowMode: 'count', pointLimit: 100000, windowSeconds: 2.5, renderMode: 'points', trajectoryTauSeconds: .2, trajectoryDwell: true, trajectoryGlow: true, trajectoryLinkPolicy: 'adaptive', trajectoryAntialias: true, trajectoryVisibilityFloor: true })
 const isPointMode = computed(() => scopeMode.value === 'xy' || scopeMode.value === 'injector')
 const activeAppearance = computed(() => scopeMode.value === 'injector' ? injector : xyAppearance)
 const activeWindow = computed(() => scopeMode.value === 'injector' ? injectorWindow : xyWindow)
@@ -66,6 +67,10 @@ const needsReplay = ref(false)
 const lastReplayMode = ref<'xy' | 'injector'>('injector')
 const crt = new InjectorCRT()
 const crtCounts = reactive({ dropped: 0 })
+const trajectorySkipped = ref(0)
+const trajectoryDrawn = ref(0)
+const trajectoryApproximate = ref(0)
+const trajectoryBridged = ref(0)
 let lastDisplayLossLog = 0
 const crtFullFrame = ref(false)
 const crtGeneration = ref(0)
@@ -92,7 +97,9 @@ const crtGeometryKey = computed(() => {
     c.active, c.xChannel, c.yChannel, c.ttlChannel, c.ttlMode, c.debugCandidate,
     c.ttlThresholdV, c.ttlDelaySamples, c.centerXV, c.centerYV,
     c.pixelsPerVX, c.pixelsPerVY, c.invertX, c.invertY,
-    c.windowMode, c.pointLimit, c.windowSeconds, c.clearToken
+    c.windowMode, c.pointLimit, c.windowSeconds, c.clearToken,
+    c.renderMode, c.trajectoryTauSeconds, c.trajectoryDwell,
+    c.trajectoryLinkPolicy, c.trajectoryAntialias, c.trajectoryVisibilityFloor
   ])
 })
 const crtReconfiguring = ref(false)
@@ -348,7 +355,7 @@ function drawScope() {
     const a = activeAppearance.value
     ctx.fillStyle = a.background === 'white' ? '#ffffff' : '#070d0f'
     ctx.fillRect(0, 0, width, height)
-    crt.paint(ctx, width, height, a)
+    crt.paint(ctx, width, height, a, performance.now(), activeWindow.value.trajectoryGlow !== false, activeWindow.value.trajectoryAntialias !== false)
     if (activePointGrid.value) {
       const scale = Math.min(width / 800, height / 500)
       const rw = 800 * scale, rh = 500 * scale
@@ -575,6 +582,10 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
       if (typeof event.data_base64 === 'string' && event.window_mode &&
           crt.ingestDensity({ ...event, data: event.data_base64 }, activeAppearance.value)) {
         syncInjectorStats()
+        trajectorySkipped.value = event.trajectory_skipped_links ?? 0
+        trajectoryDrawn.value = event.trajectory_drawn_links ?? 0
+        trajectoryApproximate.value = event.trajectory_approximate_links ?? 0
+        trajectoryBridged.value = event.trajectory_bridged_links ?? 0
         retained.points = event.retained_points ?? 0
         retained.inView = event.in_view_points ?? 0
         retained.pixels = event.occupied_pixels ?? 0
@@ -711,6 +722,13 @@ onMounted(async () => {
       const stored = JSON.parse(raw)
       const readWindow = (target: PointWindowConfig, input: Partial<PointWindowConfig> | undefined) => {
         if (!input) return
+        if (input.renderMode === 'points' || input.renderMode === 'trajectory') target.renderMode = input.renderMode
+        if (typeof input.trajectoryTauSeconds === 'number' && Number.isFinite(input.trajectoryTauSeconds) && input.trajectoryTauSeconds >= .02 && input.trajectoryTauSeconds <= 15) target.trajectoryTauSeconds = input.trajectoryTauSeconds
+        if (typeof input.trajectoryDwell === 'boolean') target.trajectoryDwell = input.trajectoryDwell
+        if (typeof input.trajectoryGlow === 'boolean') target.trajectoryGlow = input.trajectoryGlow
+        if (input.trajectoryLinkPolicy === 'strict' || input.trajectoryLinkPolicy === 'adaptive' || input.trajectoryLinkPolicy === 'continuous') target.trajectoryLinkPolicy = input.trajectoryLinkPolicy
+        if (typeof input.trajectoryAntialias === 'boolean') target.trajectoryAntialias = input.trajectoryAntialias
+        if (typeof input.trajectoryVisibilityFloor === 'boolean') target.trajectoryVisibilityFloor = input.trajectoryVisibilityFloor
         if (input.windowMode && ['count','time','phosphor'].includes(input.windowMode))
           target.windowMode = input.windowMode
         if (Number.isInteger(input.pointLimit) && input.pointLimit! >= 1000 && input.pointLimit! <= 1000000)
@@ -929,6 +947,9 @@ async function exportCsv() {
         <button class="rail-link" :class="{ selected: page === 'capture' }" title="采集" aria-label="采集" @click="page = 'capture'">
           <el-icon :size="20" class="rail-icon"><Monitor /></el-icon>
         </button>
+        <button class="rail-link" :class="{ selected: page === 'replay' }" title="波形回放" aria-label="波形回放" @click="page = 'replay'">
+          <el-icon :size="20" class="rail-icon"><VideoPlay /></el-icon>
+        </button>
         <button class="rail-link" :class="{ selected: page === 'splitter' }" title="分割器" aria-label="分割器" @click="page = 'splitter'">
           <el-icon :size="20" class="rail-icon"><Scissor /></el-icon>
         </button>
@@ -942,7 +963,7 @@ async function exportCsv() {
     <div class="app-content">
       <header class="app-topbar">
         <div class="app-heading">
-          <h1>{{ page === 'capture' ? '波形采集' : page === 'splitter' ? '记录分割' : '注入机显示设置' }}</h1>
+          <h1>{{ page === 'capture' ? '波形采集' : page === 'replay' ? '波形回放' : page === 'splitter' ? '记录分割' : '注入机显示设置' }}</h1>
           <span class="header-divider"></span>
           <span class="hardware-name">{{ form.source === 'hantek' ? 'HT6004BX' : '模拟设备' }}</span>
         </div>
@@ -1140,9 +1161,29 @@ async function exportCsv() {
 
             <section v-else class="settings-group point-settings">
               <div class="group-heading">
-                <h2>点云显示</h2>
+                <h2>轨迹显示</h2>
                 <el-button link size="small" :disabled="pointHeld || replaying" @click="autoPointFit">自动适配</el-button>
               </div>
+              <div class="field"><label>渲染方式</label>
+                <el-segmented v-model="activeWindow.renderMode" block :disabled="pointHeld || replaying"
+                  :options="[{ label: '点云', value: 'points' }, { label: 'CRT 轨迹', value: 'trajectory' }]" />
+              </div>
+              <template v-if="activeWindow.renderMode === 'trajectory'">
+                <div class="field"><label>轨迹连接策略</label><el-select v-model="activeWindow.trajectoryLinkPolicy" :disabled="pointHeld || replaying">
+                  <el-option label="严格 · 已知采集块" value="strict"/><el-option label="自适应 · 电压变化" value="adaptive"/><el-option label="连续 · 近似连接" value="continuous"/>
+                </el-select></div>
+                <div class="scope-switches"><label><span>抗锯齿</span><el-switch v-model="activeWindow.trajectoryAntialias" :disabled="pointHeld || replaying" size="small"/></label>
+                  <label><span>最低亮度</span><el-switch v-model="activeWindow.trajectoryVisibilityFloor" :disabled="pointHeld || replaying" size="small"/></label></div>
+                <div class="field"><label>荧光余辉 (s)</label>
+                  <el-input-number v-model="activeWindow.trajectoryTauSeconds" :min=".02" :max="15"
+                    :step=".05" :precision="2" :disabled="pointHeld || replaying" controls-position="right" />
+                </div>
+                <div class="scope-switches">
+                  <label><span>驻留亮度</span><el-switch v-model="activeWindow.trajectoryDwell" :disabled="pointHeld || replaying" size="small" /></label>
+                  <label><span>荧光光晕</span><el-switch v-model="activeWindow.trajectoryGlow" size="small" /></label>
+                </div>
+                <small v-if="cloudHasData">绘制 {{ formatCount(trajectoryDrawn) }} 段 · 近似 {{ formatCount(trajectoryApproximate) }} · 消隐续接 {{ formatCount(trajectoryBridged) }} · 跳过 {{ formatCount(trajectorySkipped) }}</small>
+              </template>
               <div class="field"><label>保留方式</label>
                 <el-segmented v-model="activeWindow.windowMode" block :disabled="pointHeld || replaying"
                   :options="[{ label: '点数', value: 'count' }, { label: '时间', value: 'time' }, { label: '余辉', value: 'phosphor' }]" />
@@ -1176,9 +1217,9 @@ async function exportCsv() {
                 <label><span>Y 反向</span><el-switch v-model="activeAppearance.invertY" size="small" :disabled="pointHeld || replaying" /></label>
               </div>
               <div class="numeric-fields point-appearance">
-                <div class="field"><label>点大小 (px)</label><el-input-number v-model="activeAppearance.pointSizePx" :min="1" :max="5" :precision="0" controls-position="right" /></div>
+                <div class="field"><label>{{ activeWindow.renderMode === 'trajectory' ? '光斑大小 (px)' : '点大小 (px)' }}</label><el-input-number v-model="activeAppearance.pointSizePx" :min="1" :max="5" :precision="0" controls-position="right" /></div>
                 <div class="field"><label>亮度</label><el-input-number v-model="activeAppearance.brightness" :min=".2" :max="3" :step=".1" :precision="1" controls-position="right" /></div>
-                <div v-if="activeWindow.windowMode === 'phosphor'" class="field"><label>余辉衰减 (s)</label><el-input-number v-model="activeAppearance.persistenceSeconds" :min=".1" :max="15" :step=".1" :precision="1" controls-position="right" /></div>
+                <div v-if="activeWindow.renderMode !== 'trajectory' && activeWindow.windowMode === 'phosphor'" class="field"><label>余辉衰减 (s)</label><el-input-number v-model="activeAppearance.persistenceSeconds" :min=".1" :max="15" :step=".1" :precision="1" controls-position="right" /></div>
                 <div class="field"><label>背景</label><el-segmented v-model="activeAppearance.background" block :options="[{ label: '深色', value: 'dark' }, { label: '白色', value: 'white' }]" /></div>
               </div>
               <div class="scope-switches">
@@ -1210,6 +1251,7 @@ async function exportCsv() {
         </aside>
       </div>
 
+      <ReplayView v-else-if="page === 'replay'" :disabled="live || replaying" @export-range="({input, start, count, mask}) => { splitter.input = input; splitter.start = start; splitter.count = count; exportSelections = [0,1,2,3].filter(ch => mask & (1 << ch)); page = 'splitter' }" />
       <main v-else-if="page === 'settings'" class="splitter-page injector-settings-page">
         <div class="injector-settings-heading">
           <h2>原厂 CRT 显示重建</h2>
