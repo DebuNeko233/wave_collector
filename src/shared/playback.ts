@@ -45,6 +45,7 @@ export interface PlaybackFrame {
     trajectory_skipped_links?: number
     trajectory_drawn_links?: number
     trajectory_approximate_links?: number
+    trajectory_bridged_links?: number
     trajectory_voltage_limit?: number
   }
 }

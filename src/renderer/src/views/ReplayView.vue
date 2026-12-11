@@ -465,7 +465,7 @@ onBeforeUnmount(()=>{dead=true;stop();++serial;resize?.disconnect();window.remov
               <el-option label="严格 · 已知采集块" value="strict"/><el-option label="自适应 · 电压变化" value="adaptive"/><el-option label="连续 · 近似连接" value="continuous"/>
             </el-select></div>
             <small v-if="linkPolicy!=='strict'&&!info?.trajectory_links">近似重建（可能存在未记录的硬件断点）</small>
-            <small v-if="frame?.density">绘制 {{ (frame.density.trajectory_drawn_links??0).toLocaleString() }} 段 · 近似 {{ (frame.density.trajectory_approximate_links??0).toLocaleString() }} · 跳过 {{ (frame.density.trajectory_skipped_links??0).toLocaleString() }}</small>
+            <small v-if="frame?.density">绘制 {{ (frame.density.trajectory_drawn_links??0).toLocaleString() }} 段 · 近似 {{ (frame.density.trajectory_approximate_links??0).toLocaleString() }} · 消隐续接 {{ (frame.density.trajectory_bridged_links??0).toLocaleString() }} · 跳过 {{ (frame.density.trajectory_skipped_links??0).toLocaleString() }}</small>
             <div class="scope-switches"><label><span>抗锯齿</span><el-switch v-model="antialias" size="small"/></label><label><span>最低亮度</span><el-switch v-model="visibilityFloor" size="small"/></label></div>
           </template>
           <div v-if="crtMode==='trajectory'" class="field"><label>荧光余辉 (s)</label><el-input-number v-model="tau" :min=".02" :max="15" :step=".05" :precision="2"/></div>

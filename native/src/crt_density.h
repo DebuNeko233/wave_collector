@@ -258,25 +258,28 @@ public:
         if (b.data.size() != b.frames * channels_.size())
             throw std::runtime_error("CRT block shape mismatch");
         const auto stride = channels_.size();
+        // Known TTL blanking filters samples without ending the visible trajectory.
+        // Unknown/invalid samples and independent read blocks still end the run.
+        bool havePreviousVisible = false;
         for (std::size_t i = 0; i < b.frames; ++i) {
             ++input_;
             latestSample_ = b.start + i;
             const float x = b.data[i * stride + xi_];
             const float y = b.data[i * stride + yi_];
-            if (!std::isfinite(x) || !std::isfinite(y)) { ++invalid_; continue; }
+            if (!std::isfinite(x) || !std::isfinite(y)) { ++invalid_; havePreviousVisible = false; continue; }
             bool show = false;
             if (c_.gate == "raw") show = true;
             else if (c_.gate == "unverified" || c_.gate == "pulse" || ti_ < 0) {
-                ++unknown_; continue;
+                ++unknown_; havePreviousVisible = false; continue;
             } else {
                 // NORMAL blocks are independently triggered windows: NEVER read
                 // TTL over a potentially discontinuous window boundary.
                 const auto shifted = static_cast<std::int64_t>(i) + c_.delay;
                 if (shifted < 0 || shifted >= static_cast<std::int64_t>(b.frames)) {
-                    ++unknown_; continue;
+                    ++unknown_; havePreviousVisible = false; continue;
                 }
                 const auto ttl = b.data[static_cast<std::size_t>(shifted) * stride + ti_];
-                if (!std::isfinite(ttl)) { ++unknown_; continue; }
+                if (!std::isfinite(ttl)) { ++unknown_; havePreviousVisible = false; continue; }
                 const bool high = ttl >= c_.threshold;
                 show = (c_.gate == "high") ? high : !high;
             }
@@ -285,13 +288,19 @@ public:
             if (rolling()) {
                 const auto pos = pixel(x, y);
                 if (pos == Outside) ++outside_;
-                // Only successive visible samples in THIS acquisition block may be connected.
-                const bool adjacent = i > 0 && size_ &&
-                    ring_[(head_ + size_ - 1) % MaxPoints].sample + 1 == latestSample_;
-                // 0=break, 1=known capture block, 2=unverified file adjacency.
-                const std::uint8_t link = adjacent ?
-                    (b.trajectoryLinks ? 1 : b.approximateLinks ? 2 : 0) : 0;
+                // Link successive visible samples within this valid run, even
+                // when known blanked samples were filtered between the endpoints.
+                // Low bits: 1=known block, 2=unverified file; bit 2=TTL-only gap.
+                std::uint8_t link = 0;
+                if (havePreviousVisible && size_) {
+                    const auto& prev = ring_[(head_ + size_ - 1) % MaxPoints];
+                    if (prev.sample < latestSample_) {
+                        link = b.trajectoryLinks ? 1 : b.approximateLinks ? 2 : 0;
+                        if (link && latestSample_ - prev.sample > 1) link |= 4;
+                    }
+                }
                 retain(x, y, latestSample_, pos, link);
+                havePreviousVisible = true;
                 continue;
             }
             const double u = c_.width / 2.0 +
@@ -314,7 +323,7 @@ public:
     }
     // Q12 optical energy, separate from raw measurement counts.
     struct TrajectoryStats {
-        uint64_t drawn = 0, approximate = 0, skipped = 0;
+        uint64_t drawn = 0, approximate = 0, skipped = 0, bridged = 0;
         double voltageLimit = 0;
     };
     static double voltageStep(const Point& a, const Point& b) {
@@ -363,18 +372,23 @@ public:
             const int x1 = int(p.pixel % c_.width), y1 = int(p.pixel / c_.width);
             if (i > 1 && p.link) {
                 const auto& prev = ring_[(head_ + i - 2) % MaxPoints];
-                if (prev.pixel != Outside && prev.sample + 1 == p.sample) {
+                const bool blankGap = (p.link & 4) != 0;
+                const auto provenance = p.link & 3;
+                if (prev.pixel != Outside && provenance && p.sample > prev.sample &&
+                    (p.sample - prev.sample == 1 || blankGap)) {
                     const int x0 = int(prev.pixel % c_.width), y0 = int(prev.pixel / c_.width);
                     const int dx = x1-x0, dy = y1-y0;
                     const int steps = std::max(std::abs(dx), std::abs(dy));
                     const bool allowed = c_.linkPolicy == "strict" ?
-                        (p.link == 1 && steps <= strictMaxSteps) :
-                        (c_.linkPolicy == "continuous" || voltageStep(prev,p) <= stats.voltageLimit);
+                        (provenance == 1 && (blankGap || steps <= strictMaxSteps)) :
+                        (c_.linkPolicy == "continuous" || blankGap ||
+                         voltageStep(prev,p) <= stats.voltageLimit);
                     const size_t work = static_cast<size_t>(steps) * (c_.antialias ? 2 : 1);
                     if (steps > 0 && allowed && budget >= work) {
                         budget -= work;
                         ++stats.drawn;
-                        if (p.link == 2) ++stats.approximate;
+                        if (blankGap) ++stats.bridged;
+                        if (provenance == 2 || blankGap) ++stats.approximate;
                         // Optical visibility compensation, not measured dwell.
                         const auto minEnergy = c_.visibilityFloor ? (weight * 20U / 100U) : 0U;
                         for (int k = 1; k <= steps; ++k) {
@@ -462,6 +476,7 @@ public:
           << ",\"trajectory_skipped_links\":" << trajectoryStats.skipped
           << ",\"trajectory_drawn_links\":" << trajectoryStats.drawn
           << ",\"trajectory_approximate_links\":" << trajectoryStats.approximate
+          << ",\"trajectory_bridged_links\":" << trajectoryStats.bridged
           << ",\"trajectory_voltage_limit\":" << trajectoryStats.voltageLimit
           << ",\"trajectory_link_policy\":" << quoted(c_.linkPolicy)
           << ",\"data_base64\":\"" << crtBase64(bytes) << "\""

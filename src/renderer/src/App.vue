@@ -70,6 +70,7 @@ const crtCounts = reactive({ dropped: 0 })
 const trajectorySkipped = ref(0)
 const trajectoryDrawn = ref(0)
 const trajectoryApproximate = ref(0)
+const trajectoryBridged = ref(0)
 let lastDisplayLossLog = 0
 const crtFullFrame = ref(false)
 const crtGeneration = ref(0)
@@ -584,6 +585,7 @@ function handleEvent(event: AcqEvent & { start_index?: number }) {
         trajectorySkipped.value = event.trajectory_skipped_links ?? 0
         trajectoryDrawn.value = event.trajectory_drawn_links ?? 0
         trajectoryApproximate.value = event.trajectory_approximate_links ?? 0
+        trajectoryBridged.value = event.trajectory_bridged_links ?? 0
         retained.points = event.retained_points ?? 0
         retained.inView = event.in_view_points ?? 0
         retained.pixels = event.occupied_pixels ?? 0
@@ -1180,7 +1182,7 @@ async function exportCsv() {
                   <label><span>驻留亮度</span><el-switch v-model="activeWindow.trajectoryDwell" :disabled="pointHeld || replaying" size="small" /></label>
                   <label><span>荧光光晕</span><el-switch v-model="activeWindow.trajectoryGlow" size="small" /></label>
                 </div>
-                <small v-if="cloudHasData">绘制 {{ formatCount(trajectoryDrawn) }} 段 · 近似 {{ formatCount(trajectoryApproximate) }} · 跳过 {{ formatCount(trajectorySkipped) }}</small>
+                <small v-if="cloudHasData">绘制 {{ formatCount(trajectoryDrawn) }} 段 · 近似 {{ formatCount(trajectoryApproximate) }} · 消隐续接 {{ formatCount(trajectoryBridged) }} · 跳过 {{ formatCount(trajectorySkipped) }}</small>
               </template>
               <div class="field"><label>保留方式</label>
                 <el-segmented v-model="activeWindow.windowMode" block :disabled="pointHeld || replaying"

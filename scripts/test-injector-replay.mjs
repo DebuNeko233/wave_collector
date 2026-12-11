@@ -159,7 +159,7 @@ try {
   decodeWindow(stressFinal)
   console.log('PASS: exact rolling count/time/age snapshots, TTL gating, two-channel XY, uint32 counts, million-point live window')
 
-  // CRT energy is separate from ADC hit counts. Connect only adjacent visible samples.
+  // CRT energy is separate from ADC hit counts. Connect successive valid visible samples.
   const trajectoryFile = join(tmp, 'trajectory.csv')
   writeFileSync(trajectoryFile, ['timestamp_s,X_V,Y_V,TTL',
     '0,0,0,5','0.001,0.1,0,5','0.002,0.15,0,0',
@@ -177,10 +177,13 @@ try {
   for(let i=0;i<energy.length;i+=8) if(energy.readUInt32LE(i+4)) lit.add(energy.readUInt32LE(i))
   const at = x => 250*800+x
   assert.ok(lit.has(at(405)), 'adjacent visible samples form a short trajectory')
-  assert.ok(!lit.has(at(415)), 'TTLB hidden sample must break trajectory')
+  assert.ok(lit.has(at(415)), 'known TTL blanking must not break visible trajectory')
+  assert.equal(tr.trajectory_bridged_links,1)
+  assert.equal(tr.blanked,1)
+  assert.equal(tr.trajectory_approximate_links,1)
   assert.ok(lit.has(at(425)), 'next visible run is rendered')
   assert.ok(!lit.has(at(460)), 'long jump must not invent a line')
-  console.log('PASS: CRT trajectory energy, TTL breaks, bounded interpolation')
+  console.log('PASS: CRT trajectory energy, TTL continuation, bounded interpolation')
   // The adaptive threshold is defined in volts, not in screen pixels.
   const zoomed = run(['--mode','replay-injector','--input',trajectoryFile,
     '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-ttl','2','--crt-gate','high','--crt-threshold','2.5',
@@ -197,9 +200,10 @@ try {
     return map
   }
   const z=energyMap(zoomed)
-  assert.equal(zoomed.trajectory_drawn_links,2)
+  assert.equal(zoomed.trajectory_drawn_links,3)
+  assert.equal(zoomed.trajectory_bridged_links,1)
   assert.ok(z.get(at(417))>500,'35px valid segment must remain visible after zoom')
-  assert.ok(!z.has(at(450)),'never connect through hidden TTL')
+  assert.ok(z.has(at(450)),'connect successive visible endpoints across TTL blanking')
   assert.ok(!z.has(at(600)),'reject anomalous voltage jump')
   // Legacy .zwraw has no trigger boundary index. Strict stays points, adaptive
   // reconstructs only adjacent plausible samples within the same read block.
@@ -227,6 +231,42 @@ try {
   assert.ok(energyMap(oldFrames[2]).has(at(600)))
   assert.ok(oldFrames.every(e=>e.retained_points===5))
   console.log('PASS: adaptive zoom, visibility floor, legacy approximations and strict fallback')
+  // Never bridge a real read/capture block boundary, including when blanked.
+  const crossBlockFile=join(tmp,'blank_across_blocks.csv')
+  const crossRows=['timestamp_s,X_V,Y_V,TTL']
+  for(let i=0;i<8200;i++)crossRows.push((i/1000).toFixed(3)+','+(i<8192?0:.2)+',0,'+(i===8190||i===8193?5:0))
+  writeFileSync(crossBlockFile,crossRows.join('\n')+'\n')
+  const cross=run(['--mode','replay-injector','--input',crossBlockFile,
+    '--crt-enabled','1','--crt-x','0','--crt-y','1','--crt-ttl','2','--crt-gate','high','--crt-threshold','2.5',
+    '--crt-window','count','--crt-render','trajectory','--crt-link','continuous',
+    '--crt-px-x','100','--crt-px-y','100']).filter(e=>e.type==='crt_density').at(-1)
+  assert.equal(cross.retained_points,2)
+  assert.equal(cross.trajectory_bridged_links,0)
+  assert.ok(!energyMap(cross).has(at(410)))
+  // Low-active TTL and unknown TTL in a legacy recording; no extra raw hits.
+  const gateRaw=join(tmp,'legacy_blanking.zwraw')
+  const gateSamples=[[0,0,0],[.1,0,1],[.2,0,0],[.3,0,NaN],[.4,0,0],[.5,0,1],[.6,0,0]]
+  const gateBytes=Buffer.alloc(64+gateSamples.length*12)
+  gateBytes.write('ZWRAW01',0,'ascii');gateBytes.writeUInt32LE(1,8);gateBytes.writeUInt32LE(7,12)
+  gateBytes.writeUInt32LE(3,16);gateBytes.writeUInt32LE(1,20);gateBytes.writeDoubleLE(1000,24)
+  gateBytes.writeBigUInt64LE(BigInt(gateSamples.length),40)
+  gateSamples.forEach((row,i)=>row.forEach((v,j)=>gateBytes.writeFloatLE(v,64+i*12+j*4)))
+  writeFileSync(gateRaw,gateBytes)
+  const gatePlayback=spawnSync(bin,['--mode','playback','--input',gateRaw],{
+    encoding:'utf8',input:'frame --play-position 6 --play-count 7 --crt-enabled 1 --crt-x 0 --crt-y 1 --crt-ttl 2 --crt-gate low --crt-threshold 0.2 --crt-window count --crt-render trajectory --crt-link continuous --crt-px-x 100 --crt-px-y 100\nclose\n',
+    timeout:15000,maxBuffer:8*1024*1024
+  })
+  assert.equal(gatePlayback.status,0,gatePlayback.stdout+gatePlayback.stderr)
+  const gateFrame=gatePlayback.stdout.trim().split('\n').map(JSON.parse).find(e=>e.type==='crt_density')
+  assert.equal(gateFrame.retained_points,4)
+  assert.equal(gateFrame.blanked,2)
+  assert.equal(gateFrame.unknown,1)
+  assert.equal(gateFrame.trajectory_bridged_links,2)
+  const gateEnergy=energyMap(gateFrame)
+  assert.ok(gateEnergy.has(at(410)))
+  assert.ok(!gateEnergy.has(at(430)),'unknown TTL must still break trajectory')
+  assert.ok(gateEnergy.has(at(450)))
+  console.log('PASS: low-active blanking continuation, unknown TTL and block boundary breaks')
 
   // Persistent playback protocol: two seeks in one native process.
   const playback = spawnSync(bin,['--mode','playback','--input',csvPath],{
