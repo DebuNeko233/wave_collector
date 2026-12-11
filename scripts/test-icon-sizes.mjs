@@ -74,3 +74,9 @@ assert.ok(vue.includes('activeWindow.windowSeconds'))
 const replay = readFileSync(resolve(root,'src/renderer/src/views/ReplayView.vue'),'utf8')
 for(const control of ['@wheel="wheel"','@pointerdown="dragStart"','timeSettings.voltsPerDiv[timeSettings.adjustChannel]','v-model="retention"','读取录制标定','wave-collector-replay-display-v1','const xyProfile=reactive(replayProfile())'])
   assert.ok(replay.includes(control),'Missing replay display control: '+control)
+
+for(const role of ['xChannel','yChannel','ttlChannel']){
+  assert.ok(replay.includes("selectChannel('"+role+"',v)"),'Missing selectable replay channel: '+role)
+}
+assert.ok(replay.includes('@click="swapXY"'))
+assert.doesNotMatch(replay,/:disabled="ch===appearance\.(?:xChannel|yChannel|ttlChannel)/)

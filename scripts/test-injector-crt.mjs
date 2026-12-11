@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { selectMappedChannel } from '../src/shared/channelMapping.ts'
 import { injectorDefaults, ttlVisibility, toPixel, InjectorCRT } from '../src/renderer/src/injectorCRT.ts'
 const cfg = { ...injectorDefaults }
 assert.equal(ttlVisibility(10, cfg), 'unverified', 'Unknown TTL must never draw as verified')
@@ -49,3 +50,21 @@ assert.equal(raster.grid[101],2000)
 assert.ok(raster.ingestDensity({width:160,height:160,encoding:'sparse_u32_u32',data:'',processed:103000,window_mode:'count'},cfg))
 assert.equal(raster.grid[101],0)
 console.log('PASS: exact snapshot replacement, no lingering expired pixels')
+
+const mapping={xChannel:0,yChannel:1,ttlChannel:2}
+assert.deepEqual(selectMappedChannel(mapping,'xChannel',1,[0,1],false),{xChannel:1,yChannel:0,ttlChannel:2})
+assert.deepEqual(selectMappedChannel(mapping,'ttlChannel',0,[0,1,2],true),{xChannel:2,yChannel:1,ttlChannel:0})
+assert.deepEqual(selectMappedChannel(mapping,'yChannel',3,[0,1,2,3],true),{xChannel:0,yChannel:3,ttlChannel:2})
+assert.deepEqual(selectMappedChannel(mapping,'xChannel',2,[0,1,2],false),{xChannel:2,yChannel:1,ttlChannel:2})
+assert.equal(selectMappedChannel(mapping,'xChannel',3,[0,1,2],true),null)
+assert.equal(selectMappedChannel(mapping,'ttlChannel',0,[0,1],false),null)
+assert.equal(selectMappedChannel(mapping,'xChannel','1',[0,1],false),null)
+assert.deepEqual(mapping,{xChannel:0,yChannel:1,ttlChannel:2})
+// Every legal assignment remains reachable even when all recorded channels are used.
+for(const a of [0,1,2])for(const b of [0,1,2])if(a!==b){
+  const c=[0,1,2].find(n=>n!==a&&n!==b)
+  let next=selectMappedChannel(mapping,'xChannel',a,[0,1,2],true)
+  next=selectMappedChannel(next,'yChannel',b,[0,1,2],true)
+  assert.deepEqual(next,{xChannel:a,yChannel:b,ttlChannel:c})
+}
+console.log('PASS: replay channel role swaps, two/three/four-channel files, invalid selection rejection')

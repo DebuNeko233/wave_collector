@@ -7,6 +7,8 @@ import { InjectorCRT } from '../injectorCRT'
 import { autoVoltsPerDiv, defaultScopeDisplay, TIME_DIV_SECONDS, VOLTS_DIV } from '../scopeDisplay'
 import { replayProfile, restorePoint, restoreTime, readAppearance, fitPoint, panPoint, clamp } from '../replayDisplay'
 import type { ReplayGate } from '../replayDisplay'
+import { selectMappedChannel } from '../../../shared/channelMapping'
+import type { ChannelRole } from '../../../shared/channelMapping'
 
 const props = defineProps<{ disabled: boolean }>()
 const emit = defineEmits<{ 'export-range': [range: {input:string,start:number,count:number,mask:number}] }>()
@@ -234,6 +236,22 @@ function normalizeChannels(a: typeof xyProfile.appearance,injector:boolean) {
     a.ttlChannel=ids.find(x=>x!==a.xChannel&&x!==a.yChannel)??2
   if(!info.value?.trajectory_links)a.ttlDelaySamples=0
 }
+function selectChannel(role:ChannelRole,value:unknown) {
+  if(!info.value||opening.value)return
+  const next=selectMappedChannel(appearance.value,role,value,channels.value,mode.value==='injector')
+  if(!next)return
+  // Vue batches the geometry watcher; the backend only sees the complete mapping.
+  Object.assign(appearance.value,next)
+}
+function swapXY() {
+  selectChannel('xChannel',appearance.value.yChannel)
+}
+function mappingLabel(role:ChannelRole,ch:number) {
+  const roles:ChannelRole[]=mode.value==='injector'?['xChannel','yChannel','ttlChannel']:['xChannel','yChannel']
+  const owner=roles.find(r=>r!==role&&appearance.value[r]===ch)
+  const names={xChannel:'X',yChannel:'Y',ttlChannel:'TTLB'}
+  return channelLabel(ch)+(owner?' · 交换 '+names[owner]:'')
+}
 function loadCalibration() {
   if(!info.value?.calibration)return
   readAppearance(injectorProfile.appearance,info.value.calibration)
@@ -423,11 +441,13 @@ onBeforeUnmount(()=>{dead=true;stop();++serial;resize?.disconnect();window.remov
           <div class="scope-switches"><label><span>网格</span><el-switch v-model="grid" size="small"/></label><el-button link size="small" :disabled="!playing" @click="stop();seek(displayed)">冻结画面</el-button></div>
           <div class="field"><label>渲染方式</label><el-segmented v-model="crtMode" block :options="[{label:'点云',value:'points'},{label:'CRT 轨迹',value:'trajectory'}]"/></div>
           <div class="numeric-fields">
-            <div class="field"><label>X 通道</label><el-select v-model="appearance.xChannel"><el-option v-for="ch in channels" :key="ch" :value="ch" :label="channelLabel(ch)" :disabled="ch===appearance.yChannel||(mode==='injector'&&ch===appearance.ttlChannel)"/></el-select></div>
-            <div class="field"><label>Y 通道</label><el-select v-model="appearance.yChannel"><el-option v-for="ch in channels" :key="ch" :value="ch" :label="channelLabel(ch)" :disabled="ch===appearance.xChannel||(mode==='injector'&&ch===appearance.ttlChannel)"/></el-select></div>
+            <div class="field"><label>X 通道</label><el-select :model-value="appearance.xChannel" :disabled="!info||opening" @update:model-value="(v: unknown)=>selectChannel('xChannel',v)"><el-option v-for="ch in channels" :key="ch" :value="ch" :label="mappingLabel('xChannel',ch)"/></el-select></div>
+            <div class="field"><label>Y 通道</label><el-select :model-value="appearance.yChannel" :disabled="!info||opening" @update:model-value="(v: unknown)=>selectChannel('yChannel',v)"><el-option v-for="ch in channels" :key="ch" :value="ch" :label="mappingLabel('yChannel',ch)"/></el-select></div>
           </div>
+          <div class="playback-controls"><el-button size="small" :disabled="!info||opening||channels.length<2" @click="swapXY">互换 X/Y</el-button></div>
+          <small>选择已占用的录制通道时，自动互换对应通道角色。</small>
           <template v-if="mode==='injector'">
-            <div class="field"><label>TTLB 通道</label><el-select v-model="appearance.ttlChannel"><el-option v-for="ch in channels" :key="ch" :value="ch" :label="channelLabel(ch)" :disabled="ch===appearance.xChannel||ch===appearance.yChannel"/></el-select></div>
+            <div class="field"><label>TTLB 通道</label><el-select :model-value="appearance.ttlChannel" :disabled="!info||opening" @update:model-value="(v: unknown)=>selectChannel('ttlChannel',v)"><el-option v-for="ch in channels" :key="ch" :value="ch" :label="mappingLabel('ttlChannel',ch)"/></el-select></div>
             <div class="field"><label>TTL 门控（需现场确认）</label><el-select v-model="gate"><el-option label="未校验（不显示）" value="unverified"/><el-option label="高电平有效" value="active_high"/><el-option label="低电平有效" value="active_low"/><el-option label="不筛选（调试）" value="raw"/></el-select></div>
             <div class="field"><label>TTL 阈值 (V)</label><el-input-number v-model="appearance.ttlThresholdV" :min="-100" :max="100" :step=".1"/></div>
             <div class="field"><label>TTL 延时（样本）</label><el-input-number v-model="appearance.ttlDelaySamples" :min="-2048" :max="2048" :precision="0" :disabled="!info?.trajectory_links"/></div>
